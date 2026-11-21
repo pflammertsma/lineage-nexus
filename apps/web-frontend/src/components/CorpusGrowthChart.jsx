@@ -43,12 +43,13 @@ export function getArchiveColor(index) {
 // exposed a 98 MB/s I/O stall — the two charts answer different questions and
 // should not share a selector.
 //
-// ALL is ten years, which the API reads as "use the daily tier".
+// ALL is ten years, which the API reads as "use the daily tier". `fit` makes
+// the chart start at the first sample instead of drawing a ten-year axis.
 const GROWTH_RANGES = [
   { minutes: 360, label: '6h' },
   { minutes: 1440, label: '24h' },
   { minutes: 43200, label: '30d' },
-  { minutes: 5256000, label: 'All' },
+  { minutes: 5256000, label: 'All', fit: true },
 ];
 
 const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRangeChange }) => {

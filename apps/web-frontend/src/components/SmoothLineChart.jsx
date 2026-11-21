@@ -117,6 +117,8 @@ const SmoothLineChart = ({
 }) => {
   const [hoverIndex, setHoverIndex] = useState(null);
 
+  const fitToData = Boolean(ranges.find((r) => r.minutes === rangeMinutes)?.fit);
+
   const W = 1000;
   const PAD_TOP = 10;
   const PAD_BOTTOM = 10;
@@ -125,7 +127,11 @@ const SmoothLineChart = ({
     if (!points || points.length < 2 || !series.length) return null;
 
     const t1 = points[points.length - 1].t;
-    const reqSpan = rangeMinutes ? rangeMinutes * 60 : 0;
+    // A fixed window is a *minimum* span: six hours of sparse data should look
+    // sparse. A `fit` range ("All") has no window of its own — it starts at the
+    // first sample, otherwise a few days of history is squeezed into the last
+    // sliver of a ten-year axis.
+    const reqSpan = rangeMinutes && !fitToData ? rangeMinutes * 60 : 0;
     const t0 = reqSpan ? Math.min(points[0].t, t1 - reqSpan) : points[0].t;
     const span = Math.max(1, t1 - t0);
 
@@ -236,7 +242,7 @@ const SmoothLineChart = ({
     });
 
     return { points, processedSeries, x, minV, maxV, t0, t1 };
-  }, [points, series, stacked, autoScaleY, maxY, height, rangeMinutes]);
+  }, [points, series, stacked, autoScaleY, maxY, height, rangeMinutes, fitToData]);
 
   if (!chart) {
     return (
