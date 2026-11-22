@@ -1,23 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, PieChart } from 'lucide-react';
 import { ARCHIVE_API_BASE_URL, HOME_STATS_SNAPSHOT_STORAGE } from '../config';
-import { getArchiveColor, getKindColor } from '../corpusColors';
+import { KINDS, getArchiveColor, getKindColor } from '../corpusColors';
 import CorpusGrowthChart from './CorpusGrowthChart';
 import DonutChart from './DonutChart';
-
-// Public-facing names for the register types. The admin panel leads with the
-// export codes for someone who already knows them; a visitor gets a name, and
-// the longer description on hover.
-const KINDS = {
-  bev: ['Population registers', 'Households and residents, as recorded by each municipality'],
-  bsg: ['Births', 'Civil birth registers, 1811 onwards'],
-  bsh: ['Marriages', 'Civil marriage registers, 1811 onwards'],
-  bso: ['Deaths', 'Civil death registers, 1811 onwards'],
-  dtb_d: ['Baptisms', 'Church baptism registers, mostly before 1811'],
-  dtb_t: ['Church marriages', 'Church marriage registers, mostly before 1811'],
-  dtb_b: ['Burials', 'Church burial registers, mostly before 1811'],
-  not: ['Notarial deeds', 'Wills, estates and contracts'],
-};
 
 const ARCHIVES_COLLAPSED = 10;
 

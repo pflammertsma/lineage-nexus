@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History } from 'lucide-react';
-import { getArchiveName, getKindLabel, ADMIN_API_BASE_URL } from '../config';
+import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight } from 'lucide-react';
+import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
+import { kindName } from '../corpusColors';
 import { formatDuration, formatAgo } from '../utils/formatters';
 import IndexingHistory from './IndexingHistory';
 import Button from './Button';
@@ -119,26 +120,10 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   const queue = indexing.queue || {};
   const pending = queue.total_pending || 0;
   const job = indexing.current_ingest;
-
-  // How far through the current export, as a fraction of one file.
-  //
-  // The bar used to assume a flat 0.5 for "somewhere in this file", so it sat
-  // still through the whole of a large one and then jumped. The harvester now
-  // reports its position in the compressed file, which is the only real
-  // fraction available — the row total is unknown until the file has been read.
-  // Measured against two real exports it stayed within 3.4 and 5.3 percentage
-  // points of true row progress and converged to exactly 100%.
-  //
-  // Falls back to the old assumption when the harvester predates the field.
-  const fileFraction =
-    job?.phase === 'indexing_in_engine'
-      ? 1
-      : Number.isFinite(job?.file_percent)
-        ? Math.min(1, Math.max(0, job.file_percent / 100))
-        : 0.5;
   const busy = Boolean(indexing.is_indexing);
   const batch = rawBatch || (busy ? indexing.recent_batches?.[0] : null);
   const stalled = indexing.stalled_seconds;
+  const upNext = indexing.harvest_queue?.pending || [];
 
   const stallLevel =
     busy && Number.isFinite(stalled) && stalled > 0
@@ -151,17 +136,52 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
 
   const lastIndexTime = indexing.recent_batches?.[0]?.finished_at || indexing.recent_batches?.[0]?.started_at;
 
+  // What the admin needs, in order: what is running, how far along it is, and
+  // how long is left. The harvester's internals (engine tasks, batches, steps,
+  // I/O) are real but answer a different question — "why is it slow?" — and
+  // live under Engine details.
+  const harvesting = Boolean(job?.archive) && job.is_active !== false;
+  const finishing = harvesting && job.phase === 'indexing_in_engine';
+
+  // Size-weighted progress from the harvester when it has the run's file sizes;
+  // otherwise files completed plus position in the current one, which treats a
+  // 2 MB burial register and a 400 MB population register as equal.
+  const fileFraction = Number.isFinite(job?.file_percent) ? Math.min(1, Math.max(0, job.file_percent / 100)) : 0;
+  const weighted = Number.isFinite(job?.progress_percent);
+  const percent = finishing
+    ? 100
+    : weighted
+      ? job.progress_percent
+      : job?.files_total > 0
+        ? (((job.files_completed || 0) + fileFraction) / job.files_total) * 100
+        : null;
+
+  // Time left: the harvest's own estimate while streaming, the engine's once
+  // everything has been handed over and only indexing remains.
+  const etaSeconds = finishing ? indexing.eta_seconds : job?.eta_seconds;
+  const fileNumber = job?.files_total > 0
+    ? Math.min(job.files_total, (job.files_completed || 0) + (finishing ? 0 : 1))
+    : null;
+
+  const statusLine = finishing
+    ? 'Harvest complete — search engine is indexing the last records'
+    : [
+      job?.kind && kindName(job.kind),
+      fileNumber && `file ${fileNumber} of ${job.files_total}`,
+      Number.isFinite(job?.submitted) && `${job.submitted.toLocaleString()} records so far`,
+    ].filter(Boolean).join(' · ');
+
   return (
     <div className="bg-card border border-border rounded-lg p-5">
       {cancelFeedback && (
-        <div className={`p-3 rounded-lg mt-4 text-xs flex items-center justify-between gap-2 border ${cancelFeedback.type === 'success' ? 'bg-green-500/10 border-green-500/30 text-green-400' : 'bg-red-500/10 border-red-500/30 text-red-400'
+        <div className={`p-3 rounded-lg mb-4 text-xs flex items-center justify-between gap-2 border ${cancelFeedback.type === 'success' ? 'bg-green-500/10 border-green-500/30 text-green-400' : 'bg-red-500/10 border-red-500/30 text-red-400'
           }`}>
           <span>{cancelFeedback.text}</span>
           <button type="button" onClick={() => setCancelFeedback(null)} className="hover:opacity-80 cursor-pointer font-bold px-1">✕</button>
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
+      <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
         <div className="flex items-center gap-2">
           <Layers size={14} className="text-secondary" />
           <span className="text-[10px] font-bold uppercase tracking-widest text-secondary">
@@ -169,88 +189,137 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           </span>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
-          <span className="flex items-center gap-1.5 text-[11px] mr-1">
-            {busy ? (
-              <>
-                <Loader2 size={12} className="animate-spin text-accent" />
-                <span className="text-accent">Working</span>
-              </>
-            ) : (
-              <>
-                <CheckCircle2 size={12} className="text-green-600" />
-                <span className="text-green-600">Idle — queue empty</span>
-              </>
-            )}
-          </span>
-
           {busy && (
             <Button
               onClick={() => setConfirmCancelOpen(true)}
               variant="danger"
               icon={XCircle}
-              title="Cancel all active and queued Meilisearch indexing tasks"
+              title="Stop the current harvest and everything queued in the search engine"
             >
               Cancel
             </Button>
           )}
-
           <Button
             onClick={() => setShowBatchesModal(true)}
             icon={History}
-            title="View history of all completed batches"
+            title="Every indexing batch the search engine has completed"
           >
-            Batches ({indexing.recent_batches?.length || 0})
+            History
           </Button>
         </div>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-4 mb-5">
+      {/* 1. What is running, how far along, how long is left */}
+      {harvesting ? (
         <div>
-          <p
-            className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1 cursor-help"
-            title={'Records searchable right now. Re-harvesting an archive rewrites existing ' +
-              'records under the same ids, so this figure stays put even while the run ' +
-              'is doing real work — it only climbs when genuinely new records arrive.'}
-          >
-            Searchable
-          </p>
-          <p className="font-serif text-2xl text-primary leading-none">
-            {(indexing.documents ?? 0).toLocaleString()}
-          </p>
+          <div className="flex items-baseline justify-between gap-4 flex-wrap">
+            <div className="min-w-0">
+              <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1">
+                {finishing ? 'Finishing' : 'Harvesting'}
+              </p>
+              <p className="font-serif text-2xl text-primary leading-tight truncate">
+                {getArchiveName(job.archive)}
+              </p>
+            </div>
+            <div className="text-right shrink-0">
+              <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1">Time left</p>
+              <p className="font-serif text-2xl text-primary leading-tight">
+                {Number.isFinite(etaSeconds) && etaSeconds > 0
+                  ? `~${formatDuration(etaSeconds)}`
+                  : weighted || finishing
+                    ? <span className="text-secondary text-base">estimating…</span>
+                    : (
+                      <span
+                        className="text-secondary text-base cursor-help"
+                        title="This run started before the harvester recorded file sizes, so there is nothing to estimate from. Runs started from now on show time left."
+                      >
+                        —
+                      </span>
+                    )}
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex items-center gap-3">
+            <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${finishing ? 'bg-amber-500 animate-pulse' : 'bg-accent'}`}
+                style={{ width: `${Math.max(2, Math.min(100, percent ?? 2))}%` }}
+              />
+            </div>
+            {percent != null && (
+              <span
+                className="text-sm font-semibold tabular-nums text-primary shrink-0"
+                title={weighted || finishing ? undefined : 'Approximate: counts every file as the same size'}
+              >
+                {weighted || finishing ? '' : '~'}{Math.floor(percent)}%
+              </span>
+            )}
+          </div>
+          {statusLine && <p className="mt-2 text-xs text-secondary">{statusLine}</p>}
         </div>
-        <div>
-          <p
-            className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1 cursor-help"
-            title={'One task is one submission of up to 10,000 records. The engine groups ' +
-              'whatever is queued into a batch when it goes idle, so batches have no ' +
-              'fixed size or number. This figure is capped by backpressure — it is the ' +
-              'work in flight, not the work remaining.'}
-          >
-            Queued tasks
-          </p>
-          <p className={`font-serif text-2xl leading-none ${pending ? 'text-amber-500' : 'text-primary'}`}>
-            {pending.toLocaleString()}
-          </p>
+      ) : (
+        <div className="flex items-center gap-2.5 text-sm">
+          {busy ? (
+            <>
+              <Loader2 size={15} className="animate-spin text-accent shrink-0" />
+              <span className="text-primary">
+                Search engine is indexing
+                {Number.isFinite(indexing.eta_seconds) && indexing.eta_seconds > 0
+                  ? ` — about ${formatDuration(indexing.eta_seconds)} left`
+                  : ''}
+              </span>
+            </>
+          ) : (
+            <>
+              <CheckCircle2 size={15} className="text-green-600 shrink-0" />
+              <span className="text-primary">Idle</span>
+              <span className="text-secondary">· last indexed {formatAgo(lastIndexTime)}</span>
+            </>
+          )}
         </div>
-        <div>
-          <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1">
-            Rate
+      )}
+
+      {/* 2. What happens next */}
+      <div className="mt-6 pt-4 border-t border-border/60">
+        <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-2">Up next</p>
+        {upNext.length > 0 ? (
+          <ol className="flex flex-wrap gap-2">
+            {upNext.map((code, idx) => (
+              <li
+                key={code}
+                className="px-2.5 py-1 rounded-md bg-muted/50 border border-border text-xs text-primary flex items-center gap-1.5"
+              >
+                <span className="text-secondary/70 tabular-nums">{idx + 1}</span>
+                <span>{code.includes('.') ? `${getArchiveName(code.split('.')[0])} — ${kindName(code.split('.')[1])}` : getArchiveName(code)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-xs text-secondary">
+            Nothing queued{harvesting ? ' — the queue is done after this archive' : ''}.
           </p>
-          <p className="font-serif text-2xl text-primary leading-none">
-            {busy && Number.isFinite(indexing.documents_per_second)
-              ? `${Math.round(indexing.documents_per_second).toLocaleString()}/s`
-              : '—'}
-          </p>
-        </div>
-        <div>
-          <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1">
-            Last index
-          </p>
-          <p className="font-serif text-2xl text-primary leading-none">
-            {busy ? 'In progress' : formatAgo(lastIndexTime)}
-          </p>
-        </div>
+        )}
       </div>
+
+      {/* Problems stay visible: they are the one thing here that needs action */}
+      {stallLevel && (
+        <div
+          className={`flex items-start gap-2.5 rounded-lg p-3 mt-4 border ${stallLevel === 'alert'
+            ? 'border-red-500/40 text-red-500'
+            : 'border-amber-500/40 text-amber-500'
+            }`}
+        >
+          <AlertTriangle size={16} className="shrink-0" />
+          <p className="text-xs">
+            No progress for {formatDuration(stalled)}.
+            {' '}
+            <span className="text-secondary">
+              If the disk is idle under Engine details, the harvest may have crashed.
+            </span>
+          </p>
+        </div>
+      )}
 
       {queue.failed > 0 && (
         <div className="mt-4">
@@ -261,7 +330,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           >
             <AlertTriangle size={13} className="shrink-0" />
             <span>
-              {queue.failed.toLocaleString()} task{queue.failed === 1 ? '' : 's'} failed — click for details
+              {queue.failed.toLocaleString()} indexing task{queue.failed === 1 ? '' : 's'} failed — show details
             </span>
             {loadingFailedTasks && <Loader2 size={11} className="animate-spin ml-1" />}
           </button>
@@ -304,192 +373,78 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         </div>
       )}
 
-      {/* Stage 1: Active / Last Harvester Streaming & Indexing Banner */}
-      {job && job.archive && (
-        <div className="bg-muted/40 border border-border/60 rounded-lg p-4 mt-4">
-          <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-sm text-primary">
-                {getArchiveName(job.archive)}
-              </span>
-              <span className="text-xs text-secondary/70">
-                · {job.is_active === false
-                  ? 'Harvest stream completed'
-                  : (job.phase === 'indexing_in_engine'
-                    ? 'Payloads submitted — engine building search index'
-                    : `Harvesting ${job.kind ? getKindLabel(job.kind) : 'stream'}`)}
-              </span>
-            </div>
-            {job.is_active !== false && (
-              <span className="text-xs font-medium text-accent flex items-center gap-1.5">
-                <Loader2 size={12} className="animate-spin shrink-0 text-accent" />
-                <span>
-                  {job.rows_per_second > 0
-                    ? `${Math.round(job.rows_per_second).toLocaleString()} recs/s`
-                    : (job.speed_mbs > 0 ? `${job.speed_mbs.toFixed(1)} MB/s` : 'Buffering stream...')}
-                </span>
-              </span>
-            )}
-          </div>
+      {/* 3. Engine internals, for diagnosing a slow or stuck run */}
+      <details className="mt-5 group">
+        <summary className="text-xs text-secondary hover:text-primary cursor-pointer select-none inline-flex items-center gap-1.5">
+          <ChevronRight size={13} className="transition-transform group-open:rotate-90" />
+          Engine details
+        </summary>
 
-          <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden mb-2">
-            <div
-              className={`h-full transition-all duration-300 rounded-full ${job.phase === 'indexing_in_engine' ? 'bg-amber-500 animate-pulse' : 'bg-accent'}`}
-              style={{
-                width: `${job.files_total > 0
-                  ? Math.min(100, Math.max(2, ((job.files_completed || 0) + fileFraction) / job.files_total * 100))
-                  : (job.phase === 'indexing_in_engine' ? 100 : 5)
-                  }%`
-              }}
-            />
+        <dl className="mt-3 grid gap-x-6 gap-y-2 grid-cols-2 sm:grid-cols-4 text-xs">
+          <div>
+            <dt className="text-secondary/70" title="Records searchable right now. Re-harvesting rewrites records under the same ids, so this only climbs for genuinely new records.">Searchable</dt>
+            <dd className="text-primary tabular-nums">{(indexing.documents ?? 0).toLocaleString()}</dd>
           </div>
-          <div className="flex items-center justify-between text-xs text-secondary flex-wrap gap-2 mb-1">
-            <span>
-              {job.files_total != null && job.files_total > 0 && (
-                <span className="font-semibold text-primary mr-1.5">
-                  File {Math.min(job.files_total, (job.files_completed || 0) + (job.phase === 'indexing_in_engine' ? 0 : 1))} of {job.files_total}
-                  {job.kind ? ` (${job.archive}.${job.kind}.csv.gz)` : ''}
-                  {Number.isFinite(job.file_percent) && job.phase !== 'indexing_in_engine'
-                    ? ` — ${job.file_percent.toFixed(0)}%` : ''} ·
-                </span>
-              )}
-              {job.submitted != null
-                ? `${job.submitted.toLocaleString()} records extracted & submitted`
-                : (job.phase === 'indexing_in_engine' ? 'Ingestion payloads submitted · Waiting for Meilisearch index build' : 'Streaming harvest files...')}
-            </span>
-            {job.eta_seconds != null && (
-              <span>ETA ~{formatDuration(job.eta_seconds)}</span>
-            )}
+          <div>
+            <dt className="text-secondary/70" title="Submissions of up to 10,000 records waiting in the search engine. Capped by backpressure, so this is work in flight, not work remaining.">Engine tasks queued</dt>
+            <dd className="text-primary tabular-nums">{pending.toLocaleString()}</dd>
           </div>
+          <div>
+            <dt className="text-secondary/70">Harvest rate</dt>
+            <dd className="text-primary tabular-nums">
+              {job?.rows_per_second > 0 ? `${Math.round(job.rows_per_second).toLocaleString()} rows/s` : '—'}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-secondary/70">Harvester</dt>
+            <dd className="text-primary">
+              {job?.waiting_for_queue ? 'waiting for the engine' : harvesting ? 'reading' : '—'}
+            </dd>
+          </div>
+        </dl>
 
-          {pending > 0 && (
-            <div className="mt-2 pt-2 border-t border-border/40 text-[11px] text-amber-400 flex items-center gap-1.5 font-medium">
-              <Loader2 size={12} className="animate-spin shrink-0" />
-              <span>
-                {pending} payload task{pending === 1 ? '' : 's'} queued in Meilisearch · Awaiting engine batch transaction commit
+        {batch && (rawBatch || busy) && (
+          <div className="mt-4 rounded-lg border border-border/60 bg-muted/30 p-3 text-xs">
+            <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
+              <span className="text-primary font-medium">
+                Engine batch {batch.uid}
+                {batch.archive ? ` · ${getArchiveName(batch.archive)}` : ''}
+              </span>
+              <span className="text-secondary tabular-nums">
+                {batch.documents?.toLocaleString()} records · {formatDuration(batch.elapsed_seconds)}
+                {batch.eta_seconds != null && ` · ~${formatDuration(batch.eta_seconds)} left`}
+                {' · '}{(batch.virtual_progress_pct ?? batch.progress_percent ?? 0).toFixed(0)}%
               </span>
             </div>
-          )}
-        </div>
-      )}
-
-      {/* Stage 2: Active Meilisearch Engine Indexing Progress */}
-      {batch && (rawBatch || busy) && (
-        <div className="bg-muted/40 border border-border/60 rounded-lg p-4 mt-4">
-          <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-semibold text-sm text-primary">
-                Batch {batch.uid}
-              </span>
-              {batch.archive && (
-                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/10 border border-amber-500/20 text-amber-500">
-                  {getArchiveName(batch.archive)}
-                </span>
-              )}
-            </div>
-            <span className="text-xs text-secondary">
-              {batch.tasks?.toLocaleString()} processes · {batch.documents?.toLocaleString()} recs · {formatDuration(batch.elapsed_seconds)}
-              {batch.eta_seconds != null && ` · ETA ~${formatDuration(batch.eta_seconds)}`}
-            </span>
-          </div>
-
-          <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden mb-3">
-            <div
-              className="bg-amber-500 h-full transition-all duration-300 rounded-full"
-              style={{ width: `${Math.min(100, Math.max(0, batch.virtual_progress_pct ?? batch.progress_percent ?? 0))}%` }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between text-xs text-secondary mb-2">
-            <span className="font-medium text-primary">
-              {(batch.virtual_progress_pct ?? batch.progress_percent ?? 0).toFixed(1)}%
-            </span>
-          </div>
-
-          {batch.steps?.length > 0 && (
-            <ul className="space-y-1.5 border-t border-border/40 pt-2.5 my-2">
-              {batch.steps.map((s, i) => (
-                <li key={i} className="flex items-center justify-between text-xs py-0.5">
-                  <span className="flex items-center gap-2">
-                    {s.status === 'done' ? (
-                      <CheckCircle2 size={13} className="text-green-500 shrink-0" />
-                    ) : s.status === 'active' ? (
-                      <Loader2 size={13} className="animate-spin text-amber-500 shrink-0" />
-                    ) : (
-                      <span className="w-3 h-3 rounded-full border border-border/80 shrink-0 inline-block" />
-                    )}
-                    <span className={s.status === 'done' ? 'text-secondary/70' : s.status === 'active' ? 'text-primary font-semibold' : 'text-secondary/80'}>
-                      {s.label || s.step || `Process ${i + 1}`}
+            {batch.steps?.length > 0 && (
+              <ul className="space-y-1">
+                {batch.steps.map((s, i) => (
+                  <li key={i} className="flex items-center justify-between">
+                    <span className="flex items-center gap-2">
+                      {s.status === 'done' ? (
+                        <CheckCircle2 size={12} className="text-green-500 shrink-0" />
+                      ) : s.status === 'active' ? (
+                        <Loader2 size={12} className="animate-spin text-amber-500 shrink-0" />
+                      ) : (
+                        <span className="w-3 h-3 rounded-full border border-border/80 shrink-0 inline-block" />
+                      )}
+                      <span className={s.status === 'active' ? 'text-primary' : 'text-secondary'}>
+                        {s.label || s.step || `Step ${i + 1}`}
+                      </span>
                     </span>
-                  </span>
-                  <span className={`tabular-nums shrink-0 font-mono text-[11px] ${s.status === 'done' ? 'text-green-500 font-medium' : s.status === 'active' ? 'text-accent font-bold' : 'text-secondary/60'}`}>
-                    {s.finished}/{s.total}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          {busy && (
-            <div className="mt-3 pt-3 border-t border-border/60 flex items-center justify-between gap-3 text-xs text-secondary flex-wrap">
-              <span className="flex items-center gap-2">
-                <Loader2 size={13} className="animate-spin text-accent shrink-0" />
-                <span>
-                  {batch.sub_step_details?.summary || 'Processing in memory...'}
-                </span>
-              </span>
-              {batch.sub_step_details?.read_mbs > 0 && (
-                <span className="text-[10px] text-secondary/70">
-                  I/O: {batch.sub_step_details.read_mbs.toFixed(1)} MB/s r
-                </span>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Stage 3: Queued Archives Pipeline Banner */}
-      {indexing.harvest_queue?.pending?.length > 0 && (
-        <div className="bg-accent/5 border border-accent/20 rounded-lg p-3 mt-4 text-xs animate-in fade-in duration-150">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="font-bold text-accent flex items-center gap-1.5">
-              <History size={13} />
-              <span>
-                {indexing.harvest_queue.pending.length} Archive{indexing.harvest_queue.pending.length === 1 ? '' : 's'} Queued in Pipeline
-              </span>
-            </span>
-            <span className="text-secondary/80">
-              Processes automatically after current indexing completes
-            </span>
+                    <span className="tabular-nums font-mono text-[11px] text-secondary">{s.finished}/{s.total}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {busy && batch.sub_step_details?.summary && (
+              <p className="mt-2 pt-2 border-t border-border/50 text-secondary">
+                {batch.sub_step_details.summary}
+              </p>
+            )}
           </div>
-          <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-            {indexing.harvest_queue.pending.map((code, idx) => (
-              <span key={code} className="px-2 py-0.5 rounded bg-card border border-border text-[11px] font-medium text-primary flex items-center gap-1 shadow-2xs">
-                <span className="text-secondary/60">#{idx + 1}</span>
-                <span>{getArchiveName(code)}</span>
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {stallLevel && (
-        <div
-          className={`flex items-start gap-2.5 rounded-lg p-3 mt-4 border ${stallLevel === 'alert'
-            ? 'border-red-500/40 text-red-500'
-            : 'border-amber-500/40 text-amber-500'
-            }`}
-        >
-          <AlertTriangle size={16} />
-          <p className="text-xs">
-            Stalled for {formatDuration(stalled)} without progress.
-            {' '}
-            <span className="text-secondary">
-              Monitor system load; if the system I/O is idle the task may have crashed.
-            </span>
-          </p>
-        </div>
-      )}
+        )}
+      </details>
 
       <IndexingHistory
         isOpen={showBatchesModal}

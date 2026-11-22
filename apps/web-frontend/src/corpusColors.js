@@ -1,5 +1,22 @@
-// Series colors for corpus composition, shared by the admin charts and the
-// public homepage so a record type or archive looks the same everywhere.
+// Series colors and plain names for corpus composition, shared by the admin
+// panel and the public homepage so a record type looks and reads the same
+// everywhere.
+
+// Register types by export code: a plain name, and a one-line description for
+// a tooltip. The codes themselves mean nothing to anyone who hasn't read the
+// Open Archieven export documentation.
+export const KINDS = {
+  bev: ['Population registers', 'Households and residents, as recorded by each municipality'],
+  bsg: ['Births', 'Civil birth registers, 1811 onwards'],
+  bsh: ['Marriages', 'Civil marriage registers, 1811 onwards'],
+  bso: ['Deaths', 'Civil death registers, 1811 onwards'],
+  dtb_d: ['Baptisms', 'Church baptism registers, mostly before 1811'],
+  dtb_t: ['Church marriages', 'Church marriage registers, mostly before 1811'],
+  dtb_b: ['Burials', 'Church burial registers, mostly before 1811'],
+  not: ['Notarial deeds', 'Wills, estates and contracts'],
+};
+
+export const kindName = (kind) => KINDS[kind]?.[0] || kind;
 
 export const KIND_COLORS = {
   bev: '#10B981',   // Population - Emerald
