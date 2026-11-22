@@ -220,11 +220,15 @@ function archivalConfigProblem(config) {
   return null;
 }
 
-function deployArchival(config) {
+// Syncs services/archival-harvester to the host with its secrets, then runs one
+// of its deploy scripts there. The gateway and the harvester share the source
+// tree and the image build but deploy separately, so that a gateway deploy
+// never interrupts a harvest.
+function shipArchivalService(config, label, remoteCommand) {
   const problem = archivalConfigProblem(config);
   if (problem) {
     fail(
-      `Cannot deploy the archival gateway: ${problem}.`,
+      `Cannot deploy the ${label}: ${problem}.`,
       `Add the following to ${YELLOW}.deploy.env${RESET} (gitignored):
 
 ` +
@@ -244,12 +248,14 @@ function deployArchival(config) {
   step('Pre-flight: Validating local Python syntax & API route contracts');
   try {
     run('python', ['-m', 'py_compile', 'services/archival-harvester/server.py']);
+    run('python', ['-m', 'py_compile', 'services/archival-harvester/harvest_worker.py']);
     run('python', ['services/archival-harvester/test_gateway_contract.py']);
+    run('python', ['services/archival-harvester/test_harvest_progress.py']);
   } catch (err) {
     fail('Local Python pre-flight validation failed! Aborting deployment to protect production.', String(err));
   }
 
-  step('Deploying self-hosted archival gateway');
+  step(`Deploying self-hosted ${label}`);
   const target = `${config.ociUser}@${config.ociHost}`;
 
   // Shell scripts must reach the host with LF endings. An editor on Windows
@@ -296,10 +302,25 @@ function deployArchival(config) {
 
   try {
     run('scp', ['-i', config.ociKey, localEnv, `${target}:/opt/archival-harvester/.env`]);
-    run('ssh', ['-i', config.ociKey, target, 'bash /opt/archival-harvester/deploy_remote.sh']);
+    run('ssh', ['-i', config.ociKey, target, remoteCommand]);
   } finally {
     rmSync(localEnv, { force: true });
   }
+}
+
+// The API. Leaves a running harvest alone; on the first deploy after the split
+// it also starts the harvester container, which takes over the queue.
+function deployArchival(config) {
+  shipArchivalService(config, 'archival gateway', 'bash /opt/archival-harvester/deploy_remote.sh');
+}
+
+// The harvester, which runs queued archive harvests (ingest.py, and the
+// config it reads). Restarting it starts the archive in progress over, so the
+// host script refuses while anything is harvesting or queued; --force accepts
+// that: `pnpm deploy:harvester -- --force`.
+function deployHarvester(config) {
+  const force = process.argv.includes('--force') ? ' --force' : '';
+  shipArchivalService(config, 'harvester', `bash /opt/archival-harvester/deploy_harvester.sh${force}`);
 }
 
 function deployMeili(config) {
@@ -316,7 +337,7 @@ function deployMeili(config) {
   run('ssh', ['-i', config.ociKey, target, `bash /opt/archival-harvester/deploy_meili.sh '${config.meiliMasterKey}'`]);
 }
 
-const TARGETS = { api: deployApi, web: deployWeb, rules: deployRules, archival: deployArchival, meili: deployMeili };
+const TARGETS = { api: deployApi, web: deployWeb, rules: deployRules, archival: deployArchival, harvester: deployHarvester, meili: deployMeili };
 
 const target = process.argv[2];
 if (!target || (!TARGETS[target] && target !== 'all')) {
@@ -325,7 +346,7 @@ if (!target || (!TARGETS[target] && target !== 'all')) {
 }
 
 const config = loadConfig();
-if (target !== 'archival' && target !== 'meili') {
+if (!['archival', 'harvester', 'meili'].includes(target)) {
   preflight(config);
 }
 

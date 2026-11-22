@@ -402,7 +402,7 @@ def _get_task_archive_map() -> Dict[str, str]:
 @router.get("/api/v1/admin/indexing", dependencies=[Depends(require_admin)])
 def admin_indexing():
   """Queue depth, active batch, and throughput metrics."""
-  from routes.harvest import _current_ingest, _current_harvest_archive
+  from routes.harvest import _current_ingest, queue_snapshot
   try:
     stats = meili_client.index(INDEX_NAME).get_stats()
     documents = getattr(stats, "number_of_documents", 0) if not isinstance(stats, dict) else stats.get("numberOfDocuments", 0)
@@ -418,7 +418,8 @@ def admin_indexing():
   # harvested, so a later analysis can separate "this archive is slow" from
   # "the index has grown". Population registers, notarial deeds and marriage
   # registers produce very differently shaped documents.
-  harvest_ctx = _current_ingest() or {}
+  harvest_queue_state = queue_snapshot()
+  harvest_ctx = _current_ingest(harvest_queue_state) or {}
 
   current = None
   recent: List[Dict[str, Any]] = []
@@ -441,7 +442,7 @@ def admin_indexing():
       batch_stats = batch.get("stats", {}) or {}
       finished = batch.get("finishedAt")
       b_uid = batch.get("uid")
-      arch_code = batch_map.get(b_uid) or _current_harvest_archive
+      arch_code = batch_map.get(b_uid) or harvest_queue_state["current"]
 
       if finished is None and current is None:
         progress = batch.get("progress") or {}
@@ -651,10 +652,8 @@ def admin_indexing():
   except Exception:
     logger.exception("could not record batch completions")
 
-  from routes.harvest import _current_harvest_archive, _harvest_queue_list, _harvest_queue_lock
-  with _harvest_queue_lock:
-    current_arch = _current_harvest_archive
-    pending_archs = list(_harvest_queue_list)
+  current_arch = harvest_queue_state["current"]
+  pending_archs = harvest_queue_state["pending"]
 
   ingest_status = harvest_ctx
   is_active_ingest = ingest_status.get("is_active", False)
@@ -676,6 +675,10 @@ def admin_indexing():
       "current": current_arch,
       "pending": pending_archs,
       "pending_count": len(pending_archs),
+      # Whether the harvester container is running. Queued archives go
+      # nowhere without it, and nothing else would say so.
+      "worker_alive": harvest_queue_state["worker"]["alive"],
+      "worker_last_seen_seconds": harvest_queue_state["worker"]["last_seen_seconds"],
     },
     "current_batch": current,
     "current_ingest": ingest_status,

@@ -124,6 +124,13 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   const batch = rawBatch || (busy ? indexing.recent_batches?.[0] : null);
   const stalled = indexing.stalled_seconds;
   const upNext = indexing.harvest_queue?.pending || [];
+  // The harvester is its own container. If it is down, queued archives sit
+  // there with nothing to say so. Strictly false: a gateway from before the
+  // split doesn't send the field at all.
+  const harvesterDown =
+    indexing.harvest_queue?.worker_alive === false &&
+    (upNext.length > 0 || Boolean(indexing.harvest_queue?.current));
+  const harvesterLastSeen = indexing.harvest_queue?.worker_last_seen_seconds;
 
   const stallLevel =
     busy && Number.isFinite(stalled) && stalled > 0
@@ -303,6 +310,22 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
       </div>
 
       {/* Problems stay visible: they are the one thing here that needs action */}
+      {harvesterDown && (
+        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-4 border border-red-500/40 text-red-500">
+          <AlertTriangle size={16} className="shrink-0" />
+          <p className="text-xs">
+            The harvester isn&apos;t running, so queued archives won&apos;t start.
+            {' '}
+            <span className="text-secondary">
+              {Number.isFinite(harvesterLastSeen)
+                ? `Last seen ${formatDuration(harvesterLastSeen)} ago.`
+                : 'It has not reported in yet.'}
+              {' '}Check the harvester container on the host.
+            </span>
+          </p>
+        </div>
+      )}
+
       {stallLevel && (
         <div
           className={`flex items-start gap-2.5 rounded-lg p-3 mt-4 border ${stallLevel === 'alert'

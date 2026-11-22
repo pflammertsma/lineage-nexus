@@ -1,13 +1,14 @@
 # -*- coding: utf-8 -*-
 """
-Guards the harvest progress the dashboard shows, and the queue's behaviour
-across a gateway restart.
+Guards the harvest progress the dashboard shows, and the harvest queue's
+behaviour across restarts of either container.
 
 - Progress is weighted by file size, so a run that has finished its one big
   file reads as mostly done, not "1 of 7".
-- A deploy's candidate container must not resume the queue (it used to start
-  a second ingest of the archive in progress).
-- A full harvest must come back as a full harvest after a restart.
+- The gateway only edits the queue; the harvester container runs it. Two
+  processes write the queue file, so concurrent edits must not be lost.
+- A harvester stopped mid-run resumes the same archive at the stage it
+  reached, and a full harvest comes back as a full harvest.
 """
 import json, os, sys, tempfile
 
@@ -15,7 +16,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 LOGS = tempfile.mkdtemp()
 os.environ["INGEST_LOG_DIR"] = LOGS
-os.environ["HARVEST_WORKER"] = "off"
 
 import routes.harvest as harvest
 
@@ -47,25 +47,113 @@ pct, _ = harvest.byte_progress(sizes, planned, {"dar.bev", "dar.bsg", "dar.dtb_b
 check("all files done is 100%", pct, 100.0)
 
 
-# --- candidate containers leave the queue alone -----------------------------
-check("worker disabled by HARVEST_WORKER=off", harvest.HARVEST_WORKER_ENABLED, False)
-with open(os.path.join(LOGS, "queue_state.json"), "w", encoding="utf-8") as f:
-    json.dump({"current": "dar", "pending": ["den"], "delta": False}, f)
-harvest._start_worker_if_idle()
-check("no worker thread started", harvest._harvest_runner_thread, None)
+# --- the queue the gateway and the harvester share --------------------------
+import harvest_queue, harvest_worker, threading, time
+
+def reset(state=None):
+  for name in ("queue_state.json", "worker.json"):
+    path = os.path.join(LOGS, name)
+    if os.path.exists(path):
+      os.remove(path)
+  if state is not None:
+    with open(os.path.join(LOGS, "queue_state.json"), "w", encoding="utf-8") as f:
+      json.dump(state, f)
+
+reset()
+check("an absent queue is empty", harvest_queue.read(),
+      {"current": None, "pending": [], "delta": True, "stage": None})
+r = harvest_queue.enqueue(["dar", "den.csv.gz", "dar", ""], delta=False)
+check("enqueue drops duplicates and the file suffix", r["added"], ["dar", "den"])
+check("mode is saved with the queue", harvest_queue.read()["delta"], False)
+check("remove", harvest_queue.remove("den")["pending"], ["dar"])
+harvest_queue.enqueue(["den", "sha"], delta=False)
+check("claim takes the first entry", harvest_queue.claim_next(),
+      {"code": "dar", "delta": False, "stage": "ingesting"})
+check("a claimed entry is not queued twice", harvest_queue.enqueue(["dar"], False)["added"], [])
+check("claim again returns the same unfinished entry", harvest_queue.claim_next()["code"], "dar")
+harvest_queue.finish("dar")
+check("finish frees current", harvest_queue.read()["current"], None)
+check("clear counts what it dropped", harvest_queue.clear(), 2)
+
+reset({"current": "dar", "pending": ["den"]})
+check("a queue saved by the in-gateway worker resumes its archive as an ingest",
+      harvest_queue.claim_next(), {"code": "dar", "delta": True, "stage": "ingesting"})
+
+check("no heartbeat: no harvester", harvest_queue.worker_status()["alive"], False)
+harvest_queue.write_heartbeat(time.time(), "dar")
+check("fresh heartbeat: running", harvest_queue.worker_status()["alive"], True)
+check("old heartbeat: not running",
+      harvest_queue.worker_status(time.time() + harvest_queue.WORKER_STALE_SECONDS + 1)["alive"], False)
+
+# Two writers at once must not lose each other's entries.
+reset()
+threads = [threading.Thread(target=harvest_queue.enqueue, args=(["a%d" % i], True)) for i in range(20)]
+for t in threads: t.start()
+for t in threads: t.join()
+check("concurrent enqueues all land", len(harvest_queue.read()["pending"]), 20)
 
 
-# --- full/delta survives a restart ------------------------------------------
-harvest._harvest_queue_list.clear()
-harvest._harvest_delta_mode = True
-harvest._load_persistent_queue()
-check("a full harvest resumes as a full harvest", harvest._harvest_delta_mode, False)
-check("the interrupted archive is first again", harvest._harvest_queue_list, ["dar", "den"])
-check("still no worker in a candidate", harvest._harvest_runner_thread, None)
+# --- the harvester ----------------------------------------------------------
+class Recorder(harvest_worker.Harvester):
+  def __init__(self, idle=True):
+    super().__init__(engine_idle=lambda: idle, sleep=lambda s: None)
+    self.ingested = []
+  def ingest(self, code, delta):
+    self.ingested.append((code, delta))
+    return 0
 
-harvest._save_persistent_queue()
-with open(os.path.join(LOGS, "queue_state.json"), encoding="utf-8") as f:
-    check("mode is saved with the queue", json.load(f).get("delta"), False)
+reset({"current": None, "pending": ["dar", "den"], "delta": False})
+h = Recorder()
+check("runs an entry", h.run_once(), True)
+check("in the queued mode", h.ingested, [("dar", False)])
+check("and finishes it", harvest_queue.read(), {"current": None, "pending": ["den"], "delta": False, "stage": None})
+h.run_once()
+check("empty queue: nothing to run", h.run_once(), False)
+
+reset({"current": "dar", "pending": ["den"], "stage": "indexing"})
+h = Recorder()
+h.run_once()
+check("stopped while the engine indexed: resumes without re-harvesting", h.ingested, [])
+check("then finishes that archive", harvest_queue.read()["pending"], ["den"])
+
+class StopsDuringIndexing(Recorder):
+  def wait_for_engine(self):
+    self.stop()
+reset({"current": None, "pending": ["dar"]})
+h = StopsDuringIndexing()
+h.run_once()
+check("stopped while indexing: stays current, at the indexing stage",
+      (harvest_queue.read()["current"], harvest_queue.read()["stage"]), ("dar", "indexing"))
+
+# A real child process, stopped part-way, as docker stop does.
+fake = tempfile.mkdtemp()
+with open(os.path.join(fake, "ingest.py"), "w") as f:
+  f.write("import time" + chr(10) + "print('streaming dar.bev', flush=True)" + chr(10) + "time.sleep(60)" + chr(10))
+harvest_worker.HERE = fake
+reset({"current": None, "pending": ["dar", "den"]})
+h = harvest_worker.Harvester(engine_idle=lambda: True, sleep=lambda s: None)
+t = threading.Thread(target=h.run_once)
+began = time.time()
+t.start()
+while h.process is None and time.time() - began < 10:
+  time.sleep(0.05)
+time.sleep(0.5)
+h.stop()
+t.join(15)
+check("stop ends the ingest promptly", t.is_alive() or time.time() - began > 15, False)
+check("the interrupted archive stays current, to be ingested again",
+      (harvest_queue.read()["current"], harvest_queue.read()["stage"]), ("dar", "ingesting"))
+check("the rest of the queue is untouched", harvest_queue.read()["pending"], ["den"])
+with open(os.path.join(LOGS, "ingest.log"), encoding="utf-8") as f:
+  check("the ingest wrote to the shared log", "streaming dar.bev" in f.read(), True)
+
+
+# --- the gateway reports from the shared queue ------------------------------
+reset({"current": "dar", "pending": ["den"], "stage": "ingesting"})
+snap = harvest.queue_snapshot()
+check("gateway sees the harvester's queue", (snap["current"], snap["pending"]), ("dar", ["den"]))
+check("and that no harvester is running", snap["worker"]["alive"], False)
+check("the gateway has no worker of its own", hasattr(harvest, "_harvest_queue_worker"), False)
 
 
 if fails:

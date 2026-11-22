@@ -21,12 +21,11 @@ echo "▸ Starting candidate container on verification port (8099)..."
 sudo docker stop gateway-candidate 2>/dev/null || true
 sudo docker rm gateway-candidate 2>/dev/null || true
 
-# HARVEST_WORKER=off: the candidate shares the queue state and log volumes and
-# must not resume the queue. It used to, which started a second ingest of the
-# archive in progress and truncated that ingest's log.
+# The gateway runs no harvests (the harvester container does), so neither the
+# candidate nor the swap below touches one. Before that split, every gateway
+# deploy killed the ingest in progress and the archive started over.
 sudo docker run -d --name gateway-candidate \
   --env-file /opt/archival-harvester/.env \
-  -e HARVEST_WORKER=off \
   -p 8099:8090 \
   -v /opt/archival-state:/state \
   -v /opt/ingest-logs:/ingest-logs \
@@ -138,6 +137,17 @@ if [ $PROD_PASSED -eq 0 ]; then
   fi
   shred -u /opt/archival-harvester/.env 2>/dev/null || rm -f /opt/archival-harvester/.env
   exit 1
+fi
+
+# The first deploy of the split gateway has no harvester yet. It takes over the
+# queue the old gateway was running (the swap above has just ended that ingest,
+# for the last time), so it starts with --force: waiting for an empty queue
+# would leave the queue with nothing running it. After that, harvester deploys
+# are only ever deliberate: `pnpm deploy:harvester`.
+if ! sudo docker container inspect harvester >/dev/null 2>&1; then
+  echo "▸ No harvester container yet; starting one to run the queue..."
+  bash /opt/archival-harvester/deploy_harvester.sh --force \
+    || echo "⚠ The harvester did not start. The API is fine, but queued archives will not run until it does."
 fi
 
 shred -u /opt/archival-harvester/.env 2>/dev/null || rm -f /opt/archival-harvester/.env

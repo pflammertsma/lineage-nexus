@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+"""
+The harvest queue, kept in a file both containers share.
+
+The gateway and the harvester run in separate containers so that deploying
+the gateway no longer kills the ingest in progress. They meet here: the
+gateway's admin endpoints add and remove entries, the harvester (see
+harvest_worker.py) takes entries one at a time and runs them. Every change is
+a read-modify-write under an exclusive lock on the shared /ingest-logs volume,
+and every write is atomic (temp file + rename), so a reader never sees half a
+file and the two writers never lose each other's changes.
+
+State, in queue_state.json:
+  current  the entry being harvested, or None. Left set when the harvester is
+           stopped mid-run, so its next start picks the same entry up again.
+  pending  entries waiting, in order. An entry is an archive code ("bhi") or a
+           single export label ("bhi.dtb_d").
+  delta    whether the run only ingests records changed since the last
+           completed harvest of each file.
+  stage    "ingesting" while ingest.py runs, "indexing" once it has finished
+           and the engine is working through what it submitted. A harvester
+           stopped in the second stage only waits on restart; without this it
+           would harvest the whole archive again.
+
+The harvester also writes worker.json every few seconds, separately so the
+heartbeat never contends for the queue lock. The gateway reads it to tell the
+admin when queued archives are going nowhere because the harvester is down.
+"""
+import contextlib
+import json
+import os
+import threading
+import time
+from typing import Any, Callable, Dict, Iterable, List, Optional
+
+try:
+  import fcntl  # the containers; flock works across containers on one bind mount
+except ImportError:  # Windows, where the tests run
+  fcntl = None
+
+# Older than this, the harvester is reported as not running. Several times the
+# heartbeat interval, so one slow write is not an outage.
+WORKER_STALE_SECONDS = 60
+HEARTBEAT_SECONDS = 10
+STAGES = ("ingesting", "indexing")
+
+_local_lock = threading.Lock()
+
+
+def log_dir() -> str:
+  # Read on every call, not at import, so tests can point it somewhere else.
+  return os.environ.get("INGEST_LOG_DIR", "/ingest-logs")
+
+
+def _path(name: str) -> str:
+  return os.path.join(log_dir(), name)
+
+
+def _empty() -> Dict[str, Any]:
+  return {"current": None, "pending": [], "delta": True, "stage": None}
+
+
+def _normalise(data: Any) -> Dict[str, Any]:
+  state = _empty()
+  if isinstance(data, dict):
+    if isinstance(data.get("current"), str) and data["current"]:
+      state["current"] = data["current"]
+    if isinstance(data.get("pending"), list):
+      state["pending"] = [p for p in data["pending"] if isinstance(p, str) and p]
+    if isinstance(data.get("delta"), bool):
+      state["delta"] = data["delta"]
+    if state["current"] and data.get("stage") in STAGES:
+      state["stage"] = data["stage"]
+    elif state["current"]:
+      # Written by the in-gateway worker, which had no stages: assume the
+      # ingest was interrupted, the only safe reading.
+      state["stage"] = "ingesting"
+  return state
+
+
+def _read_file(name: str) -> Any:
+  try:
+    with open(_path(name), "r", encoding="utf-8") as handle:
+      return json.load(handle)
+  except (OSError, ValueError):
+    return None
+
+
+def _write_file(name: str, data: Any) -> None:
+  os.makedirs(log_dir(), exist_ok=True)
+  target = _path(name)
+  temp = "%s.%d.tmp" % (target, os.getpid())
+  with open(temp, "w", encoding="utf-8") as handle:
+    json.dump(data, handle)
+  os.replace(temp, target)
+
+
+@contextlib.contextmanager
+def _locked():
+  os.makedirs(log_dir(), exist_ok=True)
+  with _local_lock:
+    if fcntl is None:
+      yield
+      return
+    with open(_path("queue.lock"), "a") as handle:
+      fcntl.flock(handle, fcntl.LOCK_EX)
+      try:
+        yield
+      finally:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def read() -> Dict[str, Any]:
+  """The queue as it stands. Safe without the lock: writes are atomic."""
+  return _normalise(_read_file("queue_state.json"))
+
+
+def mutate(change: Callable[[Dict[str, Any]], Any]) -> Any:
+  """Applies change(state) under the lock, saves the state, returns change's result."""
+  with _locked():
+    state = read()
+    result = change(state)
+    _write_file("queue_state.json", state)
+    return result
+
+
+def _label(code: str) -> str:
+  code = (code or "").strip()
+  if code.endswith(".csv.gz"):
+    code = code[: -len(".csv.gz")]
+  return code
+
+
+def enqueue(codes: Iterable[str], delta: bool) -> Dict[str, Any]:
+  """Adds entries not already current or waiting. The mode applies to the whole queue."""
+  def change(state):
+    state["delta"] = bool(delta)
+    added = []
+    for raw in codes:
+      code = _label(raw)
+      if code and code != state["current"] and code not in state["pending"]:
+        state["pending"].append(code)
+        added.append(code)
+    return {"added": added, "pending": list(state["pending"]), "current": state["current"]}
+  return mutate(change)
+
+
+def clear() -> int:
+  def change(state):
+    count = len(state["pending"])
+    state["pending"] = []
+    return count
+  return mutate(change)
+
+
+def remove(code: str) -> Dict[str, Any]:
+  def change(state):
+    removed = code in state["pending"]
+    if removed:
+      state["pending"].remove(code)
+    return {"removed": removed, "pending": list(state["pending"])}
+  return mutate(change)
+
+
+# --- harvester side ---------------------------------------------------------
+
+def hold_worker_lock(on_wait: Optional[Callable[[], None]] = None):
+  """
+  Blocks until this is the only harvester, and stays so while the returned
+  handle is open. Two harvesters would both resume the same `current` entry,
+  which is how a deploy's candidate once ran a second ingest of the archive in
+  progress. Waiting rather than exiting lets a new container start before the
+  old one has quite let go.
+  """
+  os.makedirs(log_dir(), exist_ok=True)
+  handle = open(_path("harvester.lock"), "a")
+  if fcntl is None:
+    return handle
+  try:
+    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+  except OSError:
+    if on_wait:
+      on_wait()
+    fcntl.flock(handle, fcntl.LOCK_EX)
+  return handle
+
+
+def claim_next() -> Optional[Dict[str, Any]]:
+  """
+  The entry to run next: {code, delta, stage}, or None when there is nothing
+  to do. An entry left in `current` (the harvester was stopped during it) is
+  returned again, at the stage it reached, rather than skipped.
+  """
+  def change(state):
+    if not state["current"]:
+      if not state["pending"]:
+        return None
+      state["current"] = state["pending"].pop(0)
+      state["stage"] = "ingesting"
+    return {"code": state["current"], "delta": state["delta"], "stage": state["stage"]}
+  return mutate(change)
+
+
+def mark_indexing(code: str) -> None:
+  def change(state):
+    if state["current"] == code:
+      state["stage"] = "indexing"
+  mutate(change)
+
+
+def finish(code: str) -> None:
+  def change(state):
+    if state["current"] == code:
+      state["current"] = None
+      state["stage"] = None
+  mutate(change)
+
+
+def write_heartbeat(started: float, current: Optional[str]) -> None:
+  _write_file("worker.json", {
+    "pid": os.getpid(),
+    "started": started,
+    "heartbeat": time.time(),
+    "current": current,
+  })
+
+
+def worker_status(now: Optional[float] = None) -> Dict[str, Any]:
+  """Whether a harvester is running, from its last heartbeat."""
+  data = _read_file("worker.json")
+  now = time.time() if now is None else now
+  beat = data.get("heartbeat") if isinstance(data, dict) else None
+  if not isinstance(beat, (int, float)):
+    return {"alive": False, "last_seen_seconds": None}
+  age = max(0, int(now - beat))
+  return {"alive": age < WORKER_STALE_SECONDS, "last_seen_seconds": age}

@@ -1,23 +1,24 @@
 """
 Archival catalog listing and harvest queue management endpoints.
+
+The gateway does not run harvests. It edits the queue that the harvester
+container works through (harvest_queue.py, harvest_worker.py) and reports on
+progress from the harvester's log, so a gateway deploy never interrupts one.
 """
 
 import os
-import sys
 import re
 import time
 import json
 import logging
-import threading
 import pydantic
-import subprocess
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Depends
 
 from config import meili_client, INDEX_NAME, ARCHIVE_NAMES
 from auth import require_admin
-from telemetry import _meili_get
 import manifest
+import harvest_queue
 
 logger = logging.getLogger("ingest.queue")
 router = APIRouter()
@@ -72,147 +73,17 @@ def byte_progress(plan_bytes, planned, done_labels, current_label, file_percent,
     return percent, None
   return percent, int((total - done) * elapsed / done)
 
-_active_ingest_process: Optional[subprocess.Popen] = None
-_harvest_queue_list: List[str] = []
-# Delta by default: a full re-harvest of an already-indexed file re-submits
-# every record it contains, which is exactly the cost the manifest exists to
-# avoid. The dashboard's "Full harvest" checkbox is what sets this False.
-_harvest_delta_mode: bool = True
-_harvest_queue_lock = threading.Lock()
-_harvest_runner_thread: Optional[threading.Thread] = None
 
-# Only the production gateway runs harvests. A deploy first starts a candidate
-# container on the same /ingest-logs and /state volumes to verify it; when that
-# candidate also restored the queue, it launched a second ingest of the archive
-# already in progress, truncated the live ingest.log, and the swap then
-# restarted the archive from its first file. deploy_remote.sh sets this "off"
-# for the candidate.
-HARVEST_WORKER_ENABLED = os.environ.get("HARVEST_WORKER", "on").lower() != "off"
+def queue_snapshot() -> Dict[str, Any]:
+  """The queue, and whether a harvester is there to work through it."""
+  state = harvest_queue.read()
+  state["worker"] = harvest_queue.worker_status()
+  return state
 
 
-def _start_worker_if_idle():
-  global _harvest_runner_thread
-  if not HARVEST_WORKER_ENABLED:
-    return
-  if _harvest_runner_thread is None or not _harvest_runner_thread.is_alive():
-    _harvest_runner_thread = threading.Thread(target=_harvest_queue_worker, daemon=True)
-    _harvest_runner_thread.start()
-_current_harvest_archive: Optional[str] = None
-
-
-def _wait_for_meili_indexing_to_complete(timeout_seconds: int = 7200, check_interval: int = 3):
-  """Waits until all pending and processing tasks in Meilisearch reach zero."""
-  time.sleep(4)  # Allow initial task submissions to settle
-  start = time.time()
-  while time.time() - start < timeout_seconds:
-    try:
-      data = _meili_get("/tasks?statuses=enqueued,processing&limit=1")
-      total_pending = data.get("total", 0)
-      if total_pending == 0:
-        logger.info("[Queue Worker] Meilisearch queue empty — indexing finished!")
-        break
-    except Exception as exc:
-      logger.warning(f"[Queue Worker] Error checking task queue: {exc}")
-    time.sleep(check_interval)
-
-
-def _save_persistent_queue():
-  try:
-    os.makedirs(INGEST_LOG_DIR, exist_ok=True)
-    queue_file = os.path.join(INGEST_LOG_DIR, "queue_state.json")
-    with open(queue_file, "w", encoding="utf-8") as f:
-      json.dump({
-        "current": _current_harvest_archive,
-        "pending": _harvest_queue_list,
-        # Saved so a restart resumes a full harvest as a full harvest. It used
-        # to come back as the default (delta), silently changing what was asked.
-        "delta": _harvest_delta_mode,
-      }, f)
-  except Exception as exc:
-    logger.warning(f"Could not save persistent queue state: {exc}")
-
-
-def _load_persistent_queue():
-  global _harvest_delta_mode
-  queue_file = os.path.join(INGEST_LOG_DIR, "queue_state.json")
-  if not os.path.exists(queue_file):
-    return
-  try:
-    with open(queue_file, "r", encoding="utf-8") as f:
-      data = json.load(f) or {}
-    current = data.get("current")
-    pending = data.get("pending") or []
-    if isinstance(data.get("delta"), bool):
-      _harvest_delta_mode = data["delta"]
-
-    with _harvest_queue_lock:
-      items_to_add = []
-      if current and current not in _harvest_queue_list and current != _current_harvest_archive:
-        items_to_add.append(current)
-      for p in pending:
-        if p not in _harvest_queue_list and p != _current_harvest_archive and p not in items_to_add:
-          items_to_add.append(p)
-
-      if items_to_add:
-        _harvest_queue_list.extend(items_to_add)
-        logger.info(f"[Queue Worker] Restored persistent queue state from disk: {items_to_add}")
-
-    if _harvest_queue_list:
-      _start_worker_if_idle()
-  except Exception as exc:
-    logger.warning(f"Could not load persistent queue state: {exc}")
-
-
-def _harvest_queue_worker():
-  """Background daemon worker executing queued archive harvests sequentially."""
-  global _current_harvest_archive, _active_ingest_process
-  service_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-  while True:
-    archive_code = None
-    with _harvest_queue_lock:
-      if not _harvest_queue_list:
-        _current_harvest_archive = None
-        _save_persistent_queue()
-        break
-      archive_code = _harvest_queue_list.pop(0)
-      _current_harvest_archive = archive_code
-      _save_persistent_queue()
-
-    logger.info(f"[Queue Worker] Starting harvest for archive: {archive_code}")
-    # A queue entry is either an archive code ("bhi") or a single export label
-    # ("bhi.dtb_d"). Re-running one file is the common case when a single export
-    # failed, and harvesting its whole archive to get at it costs hours.
-    if "." in archive_code:
-      cmd = [sys.executable, "ingest.py", "--files", archive_code]
-    else:
-      cmd = [sys.executable, "ingest.py", archive_code]
-    if _harvest_delta_mode:
-      cmd.append("--delta")
-    log_dir = INGEST_LOG_DIR
-    os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, "ingest.log")
-
-    try:
-      with open(log_path, "w", encoding="utf-8") as log_file:
-        _active_ingest_process = subprocess.Popen(
-          cmd, stdout=log_file, stderr=subprocess.STDOUT, cwd=service_root
-        )
-        _active_ingest_process.wait()
-    except Exception as exc:
-      logger.error(f"[Queue Worker] Error ingesting archive {archive_code}: {exc}")
-
-    logger.info(f"[Queue Worker] Harvest ingest payload finished for {archive_code}. Waiting for Meilisearch indexing...")
-    _wait_for_meili_indexing_to_complete()
-    logger.info(f"[Queue Worker] Meilisearch indexing complete for {archive_code}.")
-
-  with _harvest_queue_lock:
-    _current_harvest_archive = None
-    _save_persistent_queue()
-
-
-def _current_ingest() -> Optional[Dict[str, Any]]:
+def _current_ingest(queue: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
   """What the harvester is working on, read from the tail of its log."""
+  current_archive = (queue or harvest_queue.read()).get("current")
   try:
     logs = [
       os.path.join(INGEST_LOG_DIR, name)
@@ -294,8 +165,8 @@ def _current_ingest() -> Optional[Dict[str, Any]]:
   if planned_cnt and completed >= planned_cnt:
     is_active = False
 
-  active_archive = _current_harvest_archive or archive
-  has_active_archive = bool(_current_harvest_archive)
+  active_archive = current_archive or archive
+  has_active_archive = bool(current_archive)
   phase = "streaming" if is_active else ("indexing_in_engine" if has_active_archive else "idle")
 
   final_submitted = (total_submitted + (submitted or 0)) if is_active else (total_submitted if total_submitted > 0 else submitted)
@@ -349,9 +220,9 @@ def admin_harvest_exports():
   except Exception:
     pass
 
-  with _harvest_queue_lock:
-    current_active = _current_harvest_archive
-    pending_queue = list(_harvest_queue_list)
+  queue = harvest_queue.read()
+  current_active = queue["current"]
+  pending_queue = queue["pending"]
 
   manifest_data = manifest.load()
 
@@ -433,73 +304,36 @@ class HarvestQueueRequest(pydantic.BaseModel):
 
 @router.post("/api/v1/admin/harvest/queue", dependencies=[Depends(require_admin)])
 def admin_queue_harvest(req: HarvestQueueRequest):
-  """Queues selected archive codes for sequential background ingestion."""
+  """Queues archive codes for the harvester, which runs them one at a time."""
   if not req.archives:
     raise HTTPException(status_code=400, detail="No archive codes specified to queue.")
-
-  global _harvest_delta_mode
-
-  added = []
-  with _harvest_queue_lock:
-    _harvest_delta_mode = bool(req.delta)
-    for code in req.archives:
-      code = code.strip()
-      if code.endswith(".csv.gz"):
-        code = code[: -len(".csv.gz")]
-      if not code:
-        continue
-      if code != _current_harvest_archive and code not in _harvest_queue_list:
-        _harvest_queue_list.append(code)
-        added.append(code)
-    _save_persistent_queue()
-
-  _start_worker_if_idle()
-
+  result = harvest_queue.enqueue(req.archives, req.delta)
   return {
     "status": "success",
-    "queued_archives": added,
-    "pending_queue": list(_harvest_queue_list),
-    "current_archive": _current_harvest_archive,
-    "message": f"Queued {len(added)} archive(s) for background processing."
+    "queued_archives": result["added"],
+    "pending_queue": result["pending"],
+    "current_archive": result["current"],
+    "message": f"Queued {len(result['added'])} archive(s) for background processing.",
   }
 
 
 @router.post("/api/v1/admin/harvest/queue/clear", dependencies=[Depends(require_admin)])
 def admin_clear_harvest_queue():
   """Clears all pending archives from the harvest queue."""
-  with _harvest_queue_lock:
-    cleared_count = len(_harvest_queue_list)
-    _harvest_queue_list.clear()
-    _save_persistent_queue()
+  cleared_count = harvest_queue.clear()
   return {
     "status": "success",
     "cleared_count": cleared_count,
-    "message": f"Cleared {cleared_count} pending archives from queue."
+    "message": f"Cleared {cleared_count} pending archives from queue.",
   }
 
 
 @router.post("/api/v1/admin/harvest/queue/remove", dependencies=[Depends(require_admin)])
 def admin_remove_from_harvest_queue(data: Dict[str, str]):
   """Removes a specific archive code from the pending harvest queue."""
-  code = data.get("archive")
-  removed = False
-  with _harvest_queue_lock:
-    if code in _harvest_queue_list:
-      _harvest_queue_list.remove(code)
-      removed = True
-      _save_persistent_queue()
+  result = harvest_queue.remove(data.get("archive"))
   return {
     "status": "success",
-    "removed": removed,
-    "pending_queue": list(_harvest_queue_list)
+    "removed": result["removed"],
+    "pending_queue": result["pending"],
   }
-
-
-# Auto-restore persistent harvest queue state on module load. Production only:
-# a deploy's candidate container must leave the running harvest alone.
-try:
-  if HARVEST_WORKER_ENABLED:
-    _load_persistent_queue()
-except Exception as exc:
-  logger.warning(f"Failed to auto-restore queue on startup: {exc}")
-
