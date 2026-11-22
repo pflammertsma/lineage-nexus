@@ -38,6 +38,39 @@ _INGEST_PROGRESS = re.compile(
 _INGEST_FINISHED = re.compile(
   r"([a-z0-9_]+)\.([a-z0-9_]+): ([\d,]+) records from ([\d,]+) rows"
 )
+_INGEST_SKIPPED = re.compile(r"([a-z0-9_]+)\.([a-z0-9_]+): unchanged since .* - skipped")
+
+# Below this much elapsed time the average rate is mostly start-up cost (HEAD
+# requests, the first engine batch), and a time remaining built on it swings by
+# hours from one refresh to the next.
+ETA_MIN_ELAPSED_SECONDS = 120
+
+
+def byte_progress(plan_bytes, planned, done_labels, current_label, file_percent, started, now):
+  """
+  How far through the run, weighted by each file's compressed size, and the
+  time remaining at the average rate so far. Returns (percent, eta_seconds),
+  either of which may be None.
+
+  By bytes because files are nothing alike: within one archive a population
+  register can be a hundred times the size of a burial register, so "file 1 of
+  7" can mean 60% done. Needs every planned file's size — with any missing,
+  the total would be wrong, and a wrong total is worse than none.
+  """
+  if not planned or not plan_bytes or any(label not in plan_bytes for label in planned):
+    return None, None
+  total = float(sum(plan_bytes[label] for label in planned))
+  if total <= 0:
+    return None, None
+  done = float(sum(plan_bytes[label] for label in planned if label in done_labels))
+  if current_label in plan_bytes and current_label not in done_labels and file_percent is not None:
+    done += plan_bytes[current_label] * max(0.0, min(100.0, file_percent)) / 100.0
+  percent = round(min(100.0, done / total * 100.0), 1)
+
+  elapsed = (now - started) if started else 0
+  if done <= 0 or elapsed < ETA_MIN_ELAPSED_SECONDS:
+    return percent, None
+  return percent, int((total - done) * elapsed / done)
 
 _active_ingest_process: Optional[subprocess.Popen] = None
 _harvest_queue_list: List[str] = []
@@ -47,6 +80,23 @@ _harvest_queue_list: List[str] = []
 _harvest_delta_mode: bool = True
 _harvest_queue_lock = threading.Lock()
 _harvest_runner_thread: Optional[threading.Thread] = None
+
+# Only the production gateway runs harvests. A deploy first starts a candidate
+# container on the same /ingest-logs and /state volumes to verify it; when that
+# candidate also restored the queue, it launched a second ingest of the archive
+# already in progress, truncated the live ingest.log, and the swap then
+# restarted the archive from its first file. deploy_remote.sh sets this "off"
+# for the candidate.
+HARVEST_WORKER_ENABLED = os.environ.get("HARVEST_WORKER", "on").lower() != "off"
+
+
+def _start_worker_if_idle():
+  global _harvest_runner_thread
+  if not HARVEST_WORKER_ENABLED:
+    return
+  if _harvest_runner_thread is None or not _harvest_runner_thread.is_alive():
+    _harvest_runner_thread = threading.Thread(target=_harvest_queue_worker, daemon=True)
+    _harvest_runner_thread.start()
 _current_harvest_archive: Optional[str] = None
 
 
@@ -74,13 +124,16 @@ def _save_persistent_queue():
       json.dump({
         "current": _current_harvest_archive,
         "pending": _harvest_queue_list,
+        # Saved so a restart resumes a full harvest as a full harvest. It used
+        # to come back as the default (delta), silently changing what was asked.
+        "delta": _harvest_delta_mode,
       }, f)
   except Exception as exc:
     logger.warning(f"Could not save persistent queue state: {exc}")
 
 
 def _load_persistent_queue():
-  global _harvest_runner_thread
+  global _harvest_delta_mode
   queue_file = os.path.join(INGEST_LOG_DIR, "queue_state.json")
   if not os.path.exists(queue_file):
     return
@@ -89,6 +142,8 @@ def _load_persistent_queue():
       data = json.load(f) or {}
     current = data.get("current")
     pending = data.get("pending") or []
+    if isinstance(data.get("delta"), bool):
+      _harvest_delta_mode = data["delta"]
 
     with _harvest_queue_lock:
       items_to_add = []
@@ -102,9 +157,8 @@ def _load_persistent_queue():
         _harvest_queue_list.extend(items_to_add)
         logger.info(f"[Queue Worker] Restored persistent queue state from disk: {items_to_add}")
 
-    if _harvest_queue_list and (_harvest_runner_thread is None or not _harvest_runner_thread.is_alive()):
-      _harvest_runner_thread = threading.Thread(target=_harvest_queue_worker, daemon=True)
-      _harvest_runner_thread.start()
+    if _harvest_queue_list:
+      _start_worker_if_idle()
   except Exception as exc:
     logger.warning(f"Could not load persistent queue state: {exc}")
 
@@ -187,11 +241,17 @@ def _current_ingest() -> Optional[Dict[str, Any]]:
   is_active = False
 
   total_submitted = 0
+  done_labels = set()
   for line in lines:
     match = _INGEST_FINISHED.search(line)
     if match:
       completed += 1
       total_submitted += int(match.group(3).replace(",", ""))
+      done_labels.add("%s.%s" % (match.group(1), match.group(2)))
+      continue
+    match = _INGEST_SKIPPED.search(line)
+    if match:
+      done_labels.add("%s.%s" % (match.group(1), match.group(2)))
 
   for line in tail:
     match = _INGEST_STREAMING.search(line)
@@ -219,9 +279,14 @@ def _current_ingest() -> Optional[Dict[str, Any]]:
         break
 
   planned = None
+  plan_bytes: Dict[str, int] = {}
+  plan_started = None
   try:
     with open(os.path.join(INGEST_LOG_DIR, "plan.json"), "r", encoding="utf-8") as handle:
-      planned = (json.load(handle) or {}).get("files")
+      plan = json.load(handle) or {}
+    planned = plan.get("files")
+    plan_bytes = plan.get("bytes") or {}
+    plan_started = plan.get("started")
   except (OSError, ValueError):
     planned = None
 
@@ -234,6 +299,14 @@ def _current_ingest() -> Optional[Dict[str, Any]]:
   phase = "streaming" if is_active else ("indexing_in_engine" if has_active_archive else "idle")
 
   final_submitted = (total_submitted + (submitted or 0)) if is_active else (total_submitted if total_submitted > 0 else submitted)
+
+  progress_percent = eta_seconds = None
+  if is_active and isinstance(planned, list):
+    progress_percent, eta_seconds = byte_progress(
+      plan_bytes, planned, done_labels,
+      "%s.%s" % (archive, kind) if archive and kind else None,
+      file_percent, plan_started, time.time(),
+    )
 
   return {
     "archive": active_archive,
@@ -248,6 +321,11 @@ def _current_ingest() -> Optional[Dict[str, Any]]:
     "file_percent": file_percent if is_active else None,
     "waiting_for_queue": waiting if is_active else False,
     "files_completed": completed,
+    # Size-weighted progress through this run and the time remaining at its
+    # average rate so far. None until the run plan carries file sizes (runs
+    # started before it did) or there is enough history to extrapolate from.
+    "progress_percent": progress_percent,
+    "eta_seconds": eta_seconds,
     "log_age_seconds": int(age),
     "is_active": is_active or has_active_archive,
     "phase": phase,
@@ -356,7 +434,6 @@ class HarvestQueueRequest(pydantic.BaseModel):
 @router.post("/api/v1/admin/harvest/queue", dependencies=[Depends(require_admin)])
 def admin_queue_harvest(req: HarvestQueueRequest):
   """Queues selected archive codes for sequential background ingestion."""
-  global _harvest_runner_thread
   if not req.archives:
     raise HTTPException(status_code=400, detail="No archive codes specified to queue.")
 
@@ -376,9 +453,7 @@ def admin_queue_harvest(req: HarvestQueueRequest):
         added.append(code)
     _save_persistent_queue()
 
-  if _harvest_runner_thread is None or not _harvest_runner_thread.is_alive():
-    _harvest_runner_thread = threading.Thread(target=_harvest_queue_worker, daemon=True)
-    _harvest_runner_thread.start()
+  _start_worker_if_idle()
 
   return {
     "status": "success",
@@ -420,9 +495,11 @@ def admin_remove_from_harvest_queue(data: Dict[str, str]):
   }
 
 
-# Auto-restore persistent harvest queue state on module load
+# Auto-restore persistent harvest queue state on module load. Production only:
+# a deploy's candidate container must leave the running harvest alone.
 try:
-  _load_persistent_queue()
+  if HARVEST_WORKER_ENABLED:
+    _load_persistent_queue()
 except Exception as exc:
   logger.warning(f"Failed to auto-restore queue on startup: {exc}")
 

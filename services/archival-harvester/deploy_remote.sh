@@ -21,8 +21,12 @@ echo "▸ Starting candidate container on verification port (8099)..."
 sudo docker stop gateway-candidate 2>/dev/null || true
 sudo docker rm gateway-candidate 2>/dev/null || true
 
+# HARVEST_WORKER=off: the candidate shares the queue state and log volumes and
+# must not resume the queue. It used to, which started a second ingest of the
+# archive in progress and truncated that ingest's log.
 sudo docker run -d --name gateway-candidate \
   --env-file /opt/archival-harvester/.env \
+  -e HARVEST_WORKER=off \
   -p 8099:8090 \
   -v /opt/archival-state:/state \
   -v /opt/ingest-logs:/ingest-logs \

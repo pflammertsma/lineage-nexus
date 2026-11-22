@@ -667,11 +667,25 @@ def main() -> int:
         for kind in sorted(n.split(".", 1)[1] for n in available if n.startswith(f"{archive}."))
         if not wanted or kind in wanted
     ]
+    # Each file's compressed size, so the dashboard can weigh progress by bytes
+    # and give a time remaining. Files differ by two orders of magnitude within
+    # one archive (a population register against a burial register), so "file 1
+    # of 7" says almost nothing about how long is left. One HEAD per file, in
+    # parallel; a size that can't be read is left out, never guessed.
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _size(label):
+        return label, manifest.source_version(f"{EXPORT_BASE}/{label}.csv.gz", USER_AGENT).get("bytes")
+
+    sizes: Dict[str, int] = {}
+    if plan:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            sizes = {label: n for label, n in pool.map(_size, plan) if n}
     try:
         plan_dir = os.environ.get("INGEST_LOG_DIR", "/logs")
         os.makedirs(plan_dir, exist_ok=True)
         with open(os.path.join(plan_dir, "plan.json"), "w", encoding="utf-8") as handle:
-            json.dump({"started": time.time(), "files": plan}, handle)
+            json.dump({"started": time.time(), "files": plan, "bytes": sizes}, handle)
         logger.info("plan: %d files — %s", len(plan), ", ".join(plan))
     except OSError as exc:
         logger.warning("could not write run plan: %s", exc)
