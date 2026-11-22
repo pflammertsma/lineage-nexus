@@ -3,6 +3,7 @@ import { Routes, Route, Link, useNavigate, useLocation, Navigate } from 'react-r
 import Header from './components/Header';
 import Hero from './components/Hero';
 import FeatureGrid from './components/FeatureGrid';
+import CorpusStats from './components/CorpusStats';
 import SourcesPage from './components/SourcesPage';
 import AiTransparencyPage from './components/AiTransparencyPage';
 import AdminDashboard from './components/AdminDashboard';
@@ -449,14 +450,26 @@ function App() {
       </div>
 
       <Routes>
+        {/* The homepage stays reachable when signed in. It used to redirect
+            straight to /chat, which left a signed-in user no way back to it. */}
         <Route path="/" element={
-          !auth.ready ? <AuthPending /> :
-          isLoggedIn ? <Navigate to="/chat" replace /> : (
+          !auth.ready ? <AuthPending /> : (
             <main className="overflow-y-auto">
               <Hero onSearch={(q) => {
-                setPendingQuery(q);
-                auth.signIn().then(() => navigate('/chat'));
+                if (isLoggedIn) {
+                  // A question from the homepage is a new line of research. The
+                  // pending query only auto-runs into an empty conversation, so
+                  // without this it was dropped whenever one was already open.
+                  setActiveSessionId(null);
+                  setMessages([]);
+                  setPendingQuery(q);
+                  navigate('/chat');
+                } else {
+                  setPendingQuery(q);
+                  auth.signIn().then(() => navigate('/chat'));
+                }
               }} onConfig={() => setConfigOpen(true)} />
+              <CorpusStats />
               <FeatureGrid />
               <footer className="py-16 bg-card border-t border-border">
                 <div className="container flex flex-col items-center gap-6">

@@ -10,6 +10,7 @@ from config import MEILI_HOST
 from routes.search import router as search_router
 from routes.indexing import router as indexing_router
 from routes.harvest import router as harvest_router
+from routes.public import router as public_router
 
 app = FastAPI(
     title="Lineage Nexus Archival Gateway Engine",
@@ -42,6 +43,7 @@ def health_check():
 app.include_router(search_router)
 app.include_router(indexing_router)
 app.include_router(harvest_router)
+app.include_router(public_router)
 
 if __name__ == "__main__":
     import uvicorn

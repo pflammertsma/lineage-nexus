@@ -50,6 +50,7 @@ const Header = ({
   const [searchParams] = useSearchParams();
 
   const onLandingPage = location.pathname === '/';
+  const onChatPage = location.pathname === '/chat';
   const isAdminPage = location.pathname.startsWith('/admin');
 
   const activeTabId = (() => {
@@ -105,10 +106,10 @@ const Header = ({
 
   return (
     <header className="h-[var(--h-header)] bg-surface border-b border-border sticky top-0 z-[1000]">
-      <div className={isLoggedIn || isAdminPage ? 'app-bar' : 'container h-full flex items-center justify-between'}>
+      <div className={isAdminPage || (isLoggedIn && onChatPage) ? 'app-bar' : 'container h-full flex items-center justify-between'}>
         {/* Left Section: Logo & Title / Mobile Section Dropdown */}
         <div className="flex items-center gap-2 sm:gap-3 select-none min-w-0">
-          {isLoggedIn && !isAdminPage && (
+          {isLoggedIn && onChatPage && (
             <button
               type="button"
               onClick={onToggleSidebar}
@@ -233,7 +234,7 @@ const Header = ({
             })}
           </nav>
         ) : (
-          !isLoggedIn && (
+          !onChatPage && (
             <nav className="hidden md:flex gap-8 items-center opacity-60">
               {onLandingPage ? (
                 <a href="#features" className="text-[10px] font-bold uppercase tracking-widest hover:text-accent transition-colors">Platform</a>
@@ -259,6 +260,12 @@ const Header = ({
             >
               <span className="hidden sm:inline">Refresh</span>
             </Button>
+          )}
+
+          {isLoggedIn && !onChatPage && !isAdminPage && (
+            <Link to="/chat" className="btn btn-primary px-5 py-2 text-xs">
+              Research
+            </Link>
           )}
 
           {isSimulated && (
@@ -325,7 +332,7 @@ const Header = ({
                   {isAdminPage && (
                     <div className="py-1 border-b border-border/50">
                       <Link
-                        to="/"
+                        to="/chat"
                         onClick={() => setDropdownOpen(false)}
                         className="w-full flex items-center gap-2 px-4 py-2 text-xs text-primary hover:bg-muted transition-colors font-medium"
                       >

@@ -43,6 +43,11 @@ def run_contract_tests():
   if res.status_code != 200:
     failures.append(f"GET /api/v1/search failed: status {res.status_code}")
 
+  # 2b. Public corpus stats — unauthenticated, for the homepage
+  res = client.get("/api/v1/stats")
+  if res.status_code != 200:
+    failures.append(f"GET /api/v1/stats failed: status {res.status_code}")
+
   # 3. Admin Status
   res = client.get("/api/v1/admin/status", headers=ADMIN_HEADERS)
   if res.status_code != 200:

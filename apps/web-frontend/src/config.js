@@ -53,6 +53,10 @@ export const isMonitoringConfigured = Boolean(SENTRY_DSN);
 // The archival/admin service (separate from the research API above). Unset means
 // the admin dashboard reports that it is not configured rather than guessing a host.
 export const ADMIN_API_BASE_URL = import.meta.env.VITE_ADMIN_API_BASE_URL || '';
+// The same gateway also serves a few public, unauthenticated endpoints (corpus
+// statistics for the homepage). Named separately so a public caller doesn't
+// read as an admin one.
+export const ARCHIVE_API_BASE_URL = ADMIN_API_BASE_URL;
 
 // Dynamic store for Archive & Register Kind names supplied by the archival API server (server.py).
 // The backend API is the single authoritative owner of institutional archive and register metadata.
