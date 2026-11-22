@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, PieChart } from 'lucide-react';
-import { ARCHIVE_API_BASE_URL, HOME_GROWTH_FILTER_STORAGE } from '../config';
+import { ARCHIVE_API_BASE_URL, HOME_STATS_SNAPSHOT_STORAGE } from '../config';
 import { getArchiveColor, getKindColor } from '../corpusColors';
 import CorpusGrowthChart from './CorpusGrowthChart';
 import DonutChart from './DonutChart';
@@ -21,13 +21,49 @@ const KINDS = {
 
 const ARCHIVES_COLLAPSED = 10;
 
-// The admin chart starts at 6h; for a visitor anything under a day is a flat
-// line, and the endpoint refuses it.
-const GROWTH_RANGES = [
-  { minutes: 1440, label: '24h' },
-  { minutes: 43200, label: '30d' },
-  { minutes: 5256000, label: 'All', fit: true },
-];
+// The growth series is the all-time daily tier; the chart has no range picker.
+const GROWTH_ALL = 5256000;
+
+const usable = (data) => data?.status === 'success' && data.total_records > 0;
+
+/**
+ * The stats response, as early as it can be had: index.html starts the request
+ * in the document head (see earlyStatsRequest in vite.config.js), so it runs
+ * alongside the bundle download rather than after it. Taken once; a remount or
+ * a visit via client-side navigation fetches afresh.
+ */
+let inFlight = null;
+function loadStats() {
+  // Shared while in flight, so a remount before it settles (StrictMode runs
+  // every effect twice in development) doesn't send a second request.
+  if (!inFlight) {
+    const early = window.__lineageStats;
+    window.__lineageStats = undefined;
+    inFlight = (early || fetch(`${ARCHIVE_API_BASE_URL}/api/v1/stats`).then((res) => (res.ok ? res.json() : null)))
+      .finally(() => { inFlight = null; });
+  }
+  return inFlight;
+}
+
+// The previous visit's figures, so a returning visitor sees the section in the
+// first render instead of after a round trip. Fresh figures replace them as
+// soon as they arrive; at most they are one visit old.
+function readSnapshot() {
+  try {
+    const data = JSON.parse(localStorage.getItem(HOME_STATS_SNAPSHOT_STORAGE));
+    return usable(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSnapshot(data) {
+  try {
+    localStorage.setItem(HOME_STATS_SNAPSHOT_STORAGE, JSON.stringify(data));
+  } catch {
+    // Storage full or blocked: the next visit simply waits for the network.
+  }
+}
 
 // "34.6 million" — three significant figures. Exact counts move by the
 // thousands every hour while the harvest runs, so precision past that is noise
@@ -82,47 +118,27 @@ function BreakdownCard({ title, donutTitle, rows, total, children }) {
 /**
  * How much of the Dutch archival record is indexed, for visitors.
  *
- * Renders nothing until the figures arrive, and nothing at all if the archive
- * API is unconfigured or unreachable — an absent section is better than a
- * broken one on the first page anyone sees.
+ * Renders nothing until figures are available — from the last visit or the
+ * network — and nothing at all if the archive API is unconfigured or
+ * unreachable: an absent section is better than a broken one on the first page
+ * anyone sees.
  */
 const CorpusStats = () => {
-  const [stats, setStats] = useState(null);
+  const [stats, setStats] = useState(() => (ARCHIVE_API_BASE_URL ? readSnapshot() : null));
   const [showAllArchives, setShowAllArchives] = useState(false);
-  const [growth, setGrowth] = useState([]);
-  const [growthMinutes, setGrowthMinutes] = useState(GROWTH_RANGES[GROWTH_RANGES.length - 1].minutes);
 
   useEffect(() => {
     if (!ARCHIVE_API_BASE_URL) return undefined;
-    const controller = new AbortController();
-    fetch(`${ARCHIVE_API_BASE_URL}/api/v1/stats`, { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
+    let cancelled = false;
+    loadStats()
       .then((data) => {
-        if (data?.status === 'success' && data.total_records > 0) setStats(data);
+        if (cancelled || !usable(data)) return;
+        setStats(data);
+        writeSnapshot(data);
       })
       .catch(() => {});
-    return () => controller.abort();
+    return () => { cancelled = true; };
   }, []);
-
-  useEffect(() => {
-    if (!ARCHIVE_API_BASE_URL) return undefined;
-    const controller = new AbortController();
-    fetch(`${ARCHIVE_API_BASE_URL}/api/v1/stats/growth?minutes=${growthMinutes}`, { signal: controller.signal })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.status === 'success') setGrowth(data.points || []);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [growthMinutes]);
-
-  // The admin name registry is empty on a public page; the stats carry the
-  // names the records themselves use.
-  const names = stats?.by_archive;
-  const archiveName = useCallback(
-    (code) => names?.find((a) => a.archive === code)?.name || String(code).toUpperCase(),
-    [names],
-  );
 
   if (!stats) return null;
 
@@ -149,34 +165,38 @@ const CorpusStats = () => {
   const visibleArchives = showAllArchives ? archives : archives.slice(0, ARCHIVES_COLLAPSED);
   const hidden = archives.length - ARCHIVES_COLLAPSED;
 
+  const headlineBlock = (
+    <div className="text-center pt-6 pb-8">
+      <p className="font-serif text-[40px] sm:text-[56px] font-semibold tracking-tight leading-none">
+        {headline.format(stats.total_records)}
+      </p>
+      <p className="text-secondary mt-3">
+        {/* Not "Dutch archives": Gent, Aalst and Lommel are Flemish. */}
+        historical records indexed so far, from {stats.archive_count}{' '}
+        {stats.archive_count === 1 ? 'archive' : 'archives'} in the Netherlands and Flanders
+      </p>
+    </div>
+  );
+
   return (
     <section className="py-24 divider">
       <div className="container">
-        <div className="text-center mb-12">
-          <p className="font-serif text-[40px] sm:text-[56px] font-semibold tracking-tight leading-none">
-            {headline.format(stats.total_records)}
-          </p>
-          <p className="text-secondary mt-3">
-            {/* Not "Dutch archives": Gent, Aalst and Lommel are Flemish. */}
-            historical records indexed so far, from {stats.archive_count}{' '}
-            {stats.archive_count === 1 ? 'archive' : 'archives'} in the Netherlands and Flanders
-          </p>
-        </div>
-
-        {growth.length > 1 && (
-          <div className="mb-8 text-left">
+        {/* The headline sits in the chart's own card, in place of the admin
+            toolbar: the line underneath is what the number is made of. */}
+        <div className="mb-8 text-left">
+          {stats.growth?.length > 1 ? (
             <CorpusGrowthChart
-              points={growth}
+              points={stats.growth}
               height={220}
-              rangeMinutes={growthMinutes}
-              onRangeChange={setGrowthMinutes}
-              ranges={GROWTH_RANGES}
-              filterStorageKey={HOME_GROWTH_FILTER_STORAGE}
+              rangeMinutes={GROWTH_ALL}
+              ranges={[{ minutes: GROWTH_ALL, label: 'All', fit: true }]}
               defaultFilter="stacked-kinds"
-              archiveName={archiveName}
+              header={headlineBlock}
             />
-          </div>
-        )}
+          ) : (
+            <div className="bg-card border border-border rounded-lg p-5">{headlineBlock}</div>
+          )}
+        </div>
 
         <div className="grid gap-8 lg:grid-cols-2 items-start">
           <BreakdownCard title="Records by type" donutTitle="Record types" rows={kinds} total={kindTotal}>

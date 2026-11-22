@@ -30,10 +30,10 @@ const GROWTH_RANGES = [
   { minutes: 5256000, label: 'All', fit: true },
 ];
 
-// The homepage reuses this chart with its own ranges, its own remembered
-// filter (a visitor's choice shouldn't follow an admin around, or vice versa)
-// and archive names from the public stats, since the admin name registry is
-// only filled in by admin endpoints.
+// The homepage reuses this chart with a `header` of its own in place of the
+// toolbar, a fixed view (`defaultFilter`, nothing remembered, since there is
+// no selector) and archive names from the public stats, because the admin name
+// registry is only filled in by admin endpoints.
 const CorpusGrowthChart = ({
   points = [],
   height = 200,
@@ -43,8 +43,10 @@ const CorpusGrowthChart = ({
   filterStorageKey = ADMIN_CHART_ARCHIVE_FILTER_STORAGE,
   defaultFilter = 'all',
   archiveName = getArchiveName,
+  header,
 }) => {
   const [selectedFilter, setSelectedFilter] = useState(() => {
+    if (header) return defaultFilter;
     try {
       return localStorage.getItem(filterStorageKey) || defaultFilter;
     } catch {
@@ -250,6 +252,7 @@ const CorpusGrowthChart = ({
       controls={controls}
       summaryValue={summaryValue}
       emptyMessage="Collecting growth history samples…"
+      header={header}
     />
   );
 };

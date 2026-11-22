@@ -50,6 +50,37 @@ function checkProductionConfig(env) {
   }
 }
 
+/**
+ * Starts the homepage's stats request from the document head, in parallel with
+ * the app bundle, instead of after React has downloaded, parsed and rendered.
+ * On a phone that sequence is most of a second, and it was why the charts
+ * appeared visibly after the rest of the page.
+ *
+ * An inline script rather than <link rel="preload">: every route is served
+ * this same index.html, and a preload would fire (and warn as unused) on /chat
+ * too. CorpusStats picks the promise up from window.__lineageStats.
+ */
+function earlyStatsRequest(apiBase) {
+  return {
+    name: 'early-stats-request',
+    transformIndexHtml() {
+      if (!apiBase) return []
+      const url = JSON.stringify(`${apiBase.replace(/\/$/, '')}/api/v1/stats`)
+      const origin = new URL(apiBase).origin
+      return [
+        { tag: 'link', attrs: { rel: 'preconnect', href: origin, crossorigin: '' }, injectTo: 'head' },
+        {
+          tag: 'script',
+          children:
+            `if(location.pathname==='/'){try{window.__lineageStats=fetch(${url})` +
+            `.then(function(r){return r.ok?r.json():null}).catch(function(){return null})}catch(e){}}`,
+          injectTo: 'head',
+        },
+      ]
+    },
+  }
+}
+
 // https://vite.dev/config/
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_')
@@ -59,6 +90,6 @@ export default defineConfig(({ command, mode }) => {
   }
 
   return {
-    plugins: [react()],
+    plugins: [react(), earlyStatsRequest(env.VITE_ADMIN_API_BASE_URL)],
   }
 })

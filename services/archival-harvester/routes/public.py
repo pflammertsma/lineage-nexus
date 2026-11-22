@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Response
 from fastapi.responses import JSONResponse
 
 from config import meili_client, INDEX_NAME, ARCHIVE_NAMES
@@ -28,11 +28,16 @@ router = APIRouter()
 
 STATS_TTL_SECONDS = 600
 
+# Browsers may reuse a response this long. Shorter than the server cache, so a
+# returning visitor never sees figures older than both put together.
+BROWSER_MAX_AGE_SECONDS = 300
+
 # What a growth sample may carry in public. The admin history rows also hold
 # CPU, memory, disk and I/O figures; those describe the host, not the corpus.
-GROWTH_FIELDS = ("t", "docs", "archives", "kinds")
-GROWTH_MIN_MINUTES = 1440          # 24h; shorter windows are a flat line
-GROWTH_MAX_MINUTES = 5256000       # ten years, read as "all time"
+# Per-archive counts are left out too: the homepage stacks by record type, and
+# 25 archives per sample would make this the bulk of the payload.
+GROWTH_FIELDS = ("t", "docs", "kinds")
+GROWTH_ALL_TIME_SECONDS = 10 * 365 * 86400   # read by history_points as "daily tier"
 
 _cache: Dict[str, Any] = {"data": None, "at": 0.0}
 _lock = threading.Lock()
@@ -73,6 +78,7 @@ def _compute() -> Dict[str, Any]:
   by_kind = sorted((distribution.get("kind") or {}).items(), key=lambda kv: -kv[1])
 
   named = _institution_names(index, [code for code, _ in by_archive])
+  points, _, _ = history_points(GROWTH_ALL_TIME_SECONDS)
   return {
     "total_records": total,
     "archive_count": len(by_archive),
@@ -82,13 +88,17 @@ def _compute() -> Dict[str, Any]:
        "name": named.get(code) or ARCHIVE_NAMES.get(code) or code.upper()}
       for code, count in by_archive
     ],
+    # In the same response as the totals, so the homepage makes one request
+    # for everything it draws.
+    "growth": [{k: p[k] for k in GROWTH_FIELDS if k in p} for p in points],
     "updated_at": int(time.time()),
   }
 
 
 @router.get("/api/v1/stats")
-def public_stats():
-  """Corpus size and composition, cached for STATS_TTL_SECONDS."""
+def public_stats(response: Response):
+  """Corpus size, composition and growth, cached for STATS_TTL_SECONDS."""
+  response.headers["Cache-Control"] = f"public, max-age={BROWSER_MAX_AGE_SECONDS}"
   now = time.time()
   cached: Optional[Dict[str, Any]] = _cache["data"]
   if cached and now - _cache["at"] < STATS_TTL_SECONDS:
@@ -105,25 +115,10 @@ def public_stats():
       return {"status": "success", **data}
     except Exception:
       logger.exception("could not compute public stats")
-      # A stale figure is better than an empty homepage section.
+      # A stale figure is better than an empty homepage section, but should
+      # not be kept by the browser past the next attempt.
+      response.headers["Cache-Control"] = "no-cache"
       if _cache["data"]:
         return {"status": "success", "stale": True, **_cache["data"]}
-      return JSONResponse(status_code=503, content={"status": "error"})
-
-
-@router.get("/api/v1/stats/growth")
-def public_growth(
-  minutes: int = Query(GROWTH_MAX_MINUTES, ge=GROWTH_MIN_MINUTES, le=GROWTH_MAX_MINUTES),
-):
-  """
-  Corpus size over time, for the homepage growth chart.
-
-  Same tiers and downsampling as the admin history (at most a few hundred
-  points from in-process samples, no engine query), reduced to the counts.
-  """
-  points, tier, _ = history_points(minutes * 60)
-  return {
-    "status": "success",
-    "resolution": tier,
-    "points": [{k: p[k] for k in GROWTH_FIELDS if k in p} for p in points],
-  }
+      return JSONResponse(status_code=503, content={"status": "error"},
+                          headers={"Cache-Control": "no-store"})

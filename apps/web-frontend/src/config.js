@@ -20,8 +20,9 @@ export const ADMIN_CHART_RANGE_STORAGE = 'lineage_admin_chart_range';
 // The growth chart keeps its own window: its ranges start at 6h and reach
 // 'All', while the system chart starts at 1h and stops at 24h.
 export const ADMIN_GROWTH_RANGE_STORAGE = 'lineage_admin_growth_range';
-// The homepage growth chart remembers a visitor's view separately from the admin's.
-export const HOME_GROWTH_FILTER_STORAGE = 'lineage_home_growth_filter';
+// The last corpus stats the homepage received, drawn immediately on the next
+// visit while fresh figures load.
+export const HOME_STATS_SNAPSHOT_STORAGE = 'lineage_home_stats';
 
 // Firebase web config. These values are not secrets — they identify the project to the
 // client, and access is governed by the Firestore security rules in firestore.rules.
