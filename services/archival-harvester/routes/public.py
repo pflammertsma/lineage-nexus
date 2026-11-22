@@ -17,15 +17,22 @@ import threading
 import time
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from config import meili_client, INDEX_NAME, ARCHIVE_NAMES
+from routes.indexing import history_points
 
 logger = logging.getLogger("public")
 router = APIRouter()
 
 STATS_TTL_SECONDS = 600
+
+# What a growth sample may carry in public. The admin history rows also hold
+# CPU, memory, disk and I/O figures; those describe the host, not the corpus.
+GROWTH_FIELDS = ("t", "docs", "archives", "kinds")
+GROWTH_MIN_MINUTES = 1440          # 24h; shorter windows are a flat line
+GROWTH_MAX_MINUTES = 5256000       # ten years, read as "all time"
 
 _cache: Dict[str, Any] = {"data": None, "at": 0.0}
 _lock = threading.Lock()
@@ -102,3 +109,21 @@ def public_stats():
       if _cache["data"]:
         return {"status": "success", "stale": True, **_cache["data"]}
       return JSONResponse(status_code=503, content={"status": "error"})
+
+
+@router.get("/api/v1/stats/growth")
+def public_growth(
+  minutes: int = Query(GROWTH_MAX_MINUTES, ge=GROWTH_MIN_MINUTES, le=GROWTH_MAX_MINUTES),
+):
+  """
+  Corpus size over time, for the homepage growth chart.
+
+  Same tiers and downsampling as the admin history (at most a few hundred
+  points from in-process samples, no engine query), reduced to the counts.
+  """
+  points, tier, _ = history_points(minutes * 60)
+  return {
+    "status": "success",
+    "resolution": tier,
+    "points": [{k: p[k] for k in GROWTH_FIELDS if k in p} for p in points],
+  }

@@ -87,6 +87,21 @@ reset(idx)
 resp = public.public_stats()
 check("nothing cached and engine down is a 503", getattr(resp, "status_code", None), 503)
 
+# --- growth ----------------------------------------------------------------
+import routes.indexing as indexing
+sample = {"t": 1795000000, "docs": 34000000, "archives": {"frl": 8000000},
+          "kinds": {"bev": 9000000}, "cpu": 93.0, "mem": 41.0, "disk": 70.0,
+          "iowait": 12.0, "io": {"read_mb": 98.0}, "enqueued": 4, "indexing": True}
+for series, rows in ((indexing._metrics_daily, [dict(sample, t=1794000000, docs=33000000), sample]),
+                     (indexing._metrics, [dict(sample, t=1795000100, docs=34100000)])):
+    series.clear(); series.extend(rows)   # deques in production
+growth = public.public_growth(minutes=public.GROWTH_MAX_MINUTES)
+check("growth uses the all-time tier", growth["resolution"], "1d")
+check("growth reaches the live sample", [p["docs"] for p in growth["points"]],
+      [33000000, 34000000, 34100000])
+check("growth carries only corpus counts",
+      sorted({k for p in growth["points"] for k in p}), sorted(public.GROWTH_FIELDS))
+
 if fails:
     print("\nFAILURES:")
     for f in fails:

@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, PieChart } from 'lucide-react';
-import { ARCHIVE_API_BASE_URL } from '../config';
+import { ARCHIVE_API_BASE_URL, HOME_GROWTH_FILTER_STORAGE } from '../config';
 import { getArchiveColor, getKindColor } from '../corpusColors';
+import CorpusGrowthChart from './CorpusGrowthChart';
 import DonutChart from './DonutChart';
 
 // Public-facing names for the register types. The admin panel leads with the
@@ -19,6 +20,14 @@ const KINDS = {
 };
 
 const ARCHIVES_COLLAPSED = 10;
+
+// The admin chart starts at 6h; for a visitor anything under a day is a flat
+// line, and the endpoint refuses it.
+const GROWTH_RANGES = [
+  { minutes: 1440, label: '24h' },
+  { minutes: 43200, label: '30d' },
+  { minutes: 5256000, label: 'All', fit: true },
+];
 
 // "34.6 million" — three significant figures. Exact counts move by the
 // thousands every hour while the harvest runs, so precision past that is noise
@@ -59,17 +68,13 @@ function BreakdownCard({ title, donutTitle, rows, total, children }) {
         <PieChart size={14} className="text-secondary shrink-0" />
         <h3 className="text-[10px] font-bold uppercase tracking-widest text-secondary">{title}</h3>
       </div>
-      <div className="grid gap-8 grid-cols-1 lg:grid-cols-12 items-start">
-        <div className="lg:col-span-7 min-w-0">{children}</div>
-        <div className="lg:col-span-5 flex justify-center">
-          <DonutChart
-            data={rows.map((r) => ({ key: r.key, label: r.label, value: r.records, color: r.color }))}
-            totalValue={total}
-            title={donutTitle}
-            className="w-full max-w-xs"
-          />
-        </div>
-      </div>
+      <DonutChart
+        data={rows.map((r) => ({ key: r.key, label: r.label, value: r.records, color: r.color }))}
+        totalValue={total}
+        title={donutTitle}
+        className="mb-8"
+      />
+      {children}
     </div>
   );
 }
@@ -84,6 +89,8 @@ function BreakdownCard({ title, donutTitle, rows, total, children }) {
 const CorpusStats = () => {
   const [stats, setStats] = useState(null);
   const [showAllArchives, setShowAllArchives] = useState(false);
+  const [growth, setGrowth] = useState([]);
+  const [growthMinutes, setGrowthMinutes] = useState(GROWTH_RANGES[GROWTH_RANGES.length - 1].minutes);
 
   useEffect(() => {
     if (!ARCHIVE_API_BASE_URL) return undefined;
@@ -96,6 +103,26 @@ const CorpusStats = () => {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (!ARCHIVE_API_BASE_URL) return undefined;
+    const controller = new AbortController();
+    fetch(`${ARCHIVE_API_BASE_URL}/api/v1/stats/growth?minutes=${growthMinutes}`, { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.status === 'success') setGrowth(data.points || []);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [growthMinutes]);
+
+  // The admin name registry is empty on a public page; the stats carry the
+  // names the records themselves use.
+  const names = stats?.by_archive;
+  const archiveName = useCallback(
+    (code) => names?.find((a) => a.archive === code)?.name || String(code).toUpperCase(),
+    [names],
+  );
 
   if (!stats) return null;
 
@@ -136,7 +163,22 @@ const CorpusStats = () => {
           </p>
         </div>
 
-        <div className="space-y-8">
+        {growth.length > 1 && (
+          <div className="mb-8 text-left">
+            <CorpusGrowthChart
+              points={growth}
+              height={220}
+              rangeMinutes={growthMinutes}
+              onRangeChange={setGrowthMinutes}
+              ranges={GROWTH_RANGES}
+              filterStorageKey={HOME_GROWTH_FILTER_STORAGE}
+              defaultFilter="stacked-kinds"
+              archiveName={archiveName}
+            />
+          </div>
+        )}
+
+        <div className="grid gap-8 lg:grid-cols-2 items-start">
           <BreakdownCard title="Records by type" donutTitle="Record types" rows={kinds} total={kindTotal}>
             <ul className="space-y-3">
               {kinds.map((k) => (

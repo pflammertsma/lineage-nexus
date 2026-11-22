@@ -47,6 +47,9 @@ def run_contract_tests():
   res = client.get("/api/v1/stats")
   if res.status_code != 200:
     failures.append(f"GET /api/v1/stats failed: status {res.status_code}")
+  res = client.get("/api/v1/stats/growth")
+  if res.status_code != 200:
+    failures.append(f"GET /api/v1/stats/growth failed: status {res.status_code}")
 
   # 3. Admin Status
   res = client.get("/api/v1/admin/status", headers=ADMIN_HEADERS)

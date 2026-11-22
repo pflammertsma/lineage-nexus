@@ -185,7 +185,26 @@ def admin_history(
   because averaging a monotonically growing series would understate it.
   """
   raw_sec = window_seconds if window_seconds is not None else (minutes * 60 if minutes is not None else 21600)
+  points, tier, raw_count = history_points(raw_sec)
 
+  return {
+    "status": "success",
+    "minutes": minutes or (raw_sec // 60),
+    "window_seconds": raw_sec,
+    "resolution": tier,
+    "raw_count": raw_count,
+    "count": len(points),
+    "points": points,
+  }
+
+
+def history_points(raw_sec: int):
+  """
+  Samples covering the last `raw_sec` seconds from the fitting tier, bucketed
+  to MAX_HISTORY_POINTS and anchored to the live sample. Returns
+  (points, tier, raw_count). Shared by the admin history and the public
+  growth chart, which strips everything but the counts.
+  """
   if raw_sec <= 86400:
     source, tier = _metrics, "15s"
   elif raw_sec <= 30 * 86400:
@@ -224,15 +243,7 @@ def admin_history(
       tail.setdefault("iowait", tail.get("io", {}).get("iowait", 0.0))
       points.append(tail)
 
-  return {
-    "status": "success",
-    "minutes": minutes or (raw_sec // 60),
-    "window_seconds": raw_sec,
-    "resolution": tier,
-    "raw_count": raw_count,
-    "count": len(points),
-    "points": points,
-  }
+  return points, tier, raw_count
 
 
 @router.get("/api/v1/admin/coverage", dependencies=[Depends(require_admin)])

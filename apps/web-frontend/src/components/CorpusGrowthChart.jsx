@@ -30,19 +30,32 @@ const GROWTH_RANGES = [
   { minutes: 5256000, label: 'All', fit: true },
 ];
 
-const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRangeChange }) => {
+// The homepage reuses this chart with its own ranges, its own remembered
+// filter (a visitor's choice shouldn't follow an admin around, or vice versa)
+// and archive names from the public stats, since the admin name registry is
+// only filled in by admin endpoints.
+const CorpusGrowthChart = ({
+  points = [],
+  height = 200,
+  rangeMinutes = 360,
+  onRangeChange,
+  ranges = GROWTH_RANGES,
+  filterStorageKey = ADMIN_CHART_ARCHIVE_FILTER_STORAGE,
+  defaultFilter = 'all',
+  archiveName = getArchiveName,
+}) => {
   const [selectedFilter, setSelectedFilter] = useState(() => {
     try {
-      return localStorage.getItem(ADMIN_CHART_ARCHIVE_FILTER_STORAGE) || 'all';
+      return localStorage.getItem(filterStorageKey) || defaultFilter;
     } catch {
-      return 'all';
+      return defaultFilter;
     }
   });
 
   const handleFilterChange = (val) => {
     setSelectedFilter(val);
     try {
-      localStorage.setItem(ADMIN_CHART_ARCHIVE_FILTER_STORAGE, val);
+      localStorage.setItem(filterStorageKey, val);
     } catch {
       // Ignore storage error
     }
@@ -118,7 +131,7 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
     if (isStackedArchives) {
       return availableArchives.map((code, idx) => ({
         field: `arch_${code}`,
-        label: getArchiveName(code),
+        label: archiveName(code),
         colour: getArchiveColor(idx),
         formatter: (val, hoveredPoint) => {
           const count = typeof val === 'number' ? val : 0;
@@ -145,7 +158,7 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
 
     let singleLabel = 'Total Corpus';
     if (selectedFilter.startsWith('arch_')) {
-      singleLabel = getArchiveName(selectedFilter.replace('arch_', ''));
+      singleLabel = archiveName(selectedFilter.replace('arch_', ''));
     } else if (selectedFilter.startsWith('kind_')) {
       const kCode = selectedFilter.replace('kind_', '');
       singleLabel = KIND_SHORT[kCode] || getKindLabel(kCode) || kCode.toUpperCase();
@@ -159,7 +172,7 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
         formatter: (v) => (Number.isFinite(v) ? `${Math.round(v).toLocaleString()} recs` : '—'),
       },
     ];
-  }, [selectedFilter, isStackedArchives, isStackedKinds, availableArchives, availableKinds]);
+  }, [selectedFilter, isStackedArchives, isStackedKinds, availableArchives, availableKinds, archiveName]);
 
   // Compute summary growth stats
   const { lastVal, growth } = useMemo(() => {
@@ -175,7 +188,10 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
       <select
         value={selectedFilter}
         onChange={(e) => handleFilterChange(e.target.value)}
-        className="bg-transparent text-xs text-primary font-medium focus:outline-none cursor-pointer"
+        // A select is as wide as its longest option — an archive name such as
+        // "Brabants Historisch Informatie Centrum (BHI)" — which spills past
+        // the card on a phone. Cap it there; the open list shows names in full.
+        className="bg-transparent text-xs text-primary font-medium focus:outline-none cursor-pointer max-w-[13rem] sm:max-w-none truncate"
       >
         <option value="all" className="bg-card text-primary font-medium py-1">
           All Corpus (Total)
@@ -190,7 +206,7 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
           <optgroup label="Single Archive" className="bg-card text-secondary font-bold not-italic">
             {availableArchives.map((code) => (
               <option key={`arch_${code}`} value={`arch_${code}`} className="bg-card text-primary font-medium py-1">
-                {getArchiveName(code)} ({code.toUpperCase()})
+                {archiveName(code)} ({code.toUpperCase()})
               </option>
             ))}
           </optgroup>
@@ -230,7 +246,7 @@ const CorpusGrowthChart = ({ points = [], height = 200, rangeMinutes = 360, onRa
       height={height}
       rangeMinutes={rangeMinutes}
       onRangeChange={onRangeChange}
-      ranges={GROWTH_RANGES}
+      ranges={ranges}
       controls={controls}
       summaryValue={summaryValue}
       emptyMessage="Collecting growth history samples…"
