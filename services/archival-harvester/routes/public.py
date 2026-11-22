@@ -26,9 +26,6 @@ logger = logging.getLogger("public")
 router = APIRouter()
 
 STATS_TTL_SECONDS = 600
-# Institution names are looked up one search per archive, so only for the ones
-# the homepage actually shows by name.
-NAMED_ARCHIVES = 12
 
 _cache: Dict[str, Any] = {"data": None, "at": 0.0}
 _lock = threading.Lock()
@@ -39,7 +36,9 @@ def _institution_names(index, codes) -> Dict[str, str]:
   The holding institution as the records themselves name it.
 
   Preferred over ARCHIVE_NAMES, which is maintained by hand and has been wrong
-  before: `frl` records name AlleFriezen, not Tresoar.
+  before: `frl` records name AlleFriezen, not Tresoar, and `dom` Regioarchief
+  Sittard-Geleen. Looked up for every archive, because the homepage can list
+  them all; that is one single-hit search each, once per cache TTL.
   """
   names: Dict[str, str] = {}
   for code in codes:
@@ -66,7 +65,7 @@ def _compute() -> Dict[str, Any]:
   by_archive = sorted((distribution.get("archive") or {}).items(), key=lambda kv: -kv[1])
   by_kind = sorted((distribution.get("kind") or {}).items(), key=lambda kv: -kv[1])
 
-  named = _institution_names(index, [code for code, _ in by_archive[:NAMED_ARCHIVES]])
+  named = _institution_names(index, [code for code, _ in by_archive])
   return {
     "total_records": total,
     "archive_count": len(by_archive),

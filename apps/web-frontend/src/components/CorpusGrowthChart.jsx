@@ -2,34 +2,12 @@ import React, { useMemo, useState } from 'react';
 import { Database, Filter } from 'lucide-react';
 import { getArchiveName, getKindLabel, ADMIN_CHART_ARCHIVE_FILTER_STORAGE } from '../config';
 import SmoothLineChart from './SmoothLineChart';
+import { KIND_COLORS, getArchiveColor } from '../corpusColors';
 
 const KIND_SHORT = {
   bsg: 'Births', bsh: 'Marriages', bso: 'Deaths', bev: 'Population',
   dtb_d: 'Baptisms', dtb_t: 'Marriages (church)', dtb_b: 'Burials', not: 'Notarial',
 };
-
-const KIND_COLORS = {
-  bev: '#10B981',   // Population - Emerald
-  bsg: '#3B82F6',   // Births - Blue
-  bso: '#6366F1',   // Deaths - Indigo
-  not: '#F97316',   // Notarial - Orange
-  dtb_d: '#06B6D4', // Baptisms - Cyan
-  bsh: '#EC4899',   // Marriages - Pink
-  dtb_t: '#F59E0B', // Church Marriages - Amber
-  dtb_b: '#8B5CF6', // Burials - Purple
-};
-
-/**
- * Generates an infinitely distinct, visually harmonious HSL color for any archive index
- * using the Golden Ratio (Golden Angle = 137.508°).
- */
-// eslint-disable-next-line react-refresh/only-export-components
-export function getArchiveColor(index) {
-  const hue = (index * 137.508) % 360;
-  const saturation = 70 + (index % 3) * 8;
-  const lightness = 55 + (index % 4) * 5;
-  return `hsl(${hue.toFixed(1)}, ${saturation}%, ${lightness}%)`;
-}
 
 /**
  * Timeline chart tracking historical record growth over time.

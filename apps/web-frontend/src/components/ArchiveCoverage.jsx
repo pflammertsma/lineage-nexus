@@ -1,7 +1,7 @@
 import React from 'react';
 import { Loader2, PieChart } from 'lucide-react';
 import { getArchiveName } from '../config';
-import { getArchiveColor } from './CorpusGrowthChart';
+import { KIND_COLORS, getArchiveColor } from '../corpusColors';
 import DonutChart from './DonutChart';
 
 const KIND_LABELS = {
@@ -18,17 +18,6 @@ const KIND_LABELS = {
 const KIND_SHORT = {
   bsg: 'Births', bsh: 'Marriages', bso: 'Deaths', bev: 'Population',
   dtb_d: 'Baptisms', dtb_t: 'Marriages (church)', dtb_b: 'Burials', not: 'Notarial',
-};
-
-const KIND_COLORS = {
-  bev: '#10B981',   // Population - Emerald
-  bsg: '#3B82F6',   // Births - Blue
-  bso: '#6366F1',   // Deaths - Indigo
-  not: '#F97316',   // Notarial - Orange
-  dtb_d: '#06B6D4', // Baptisms - Cyan
-  bsh: '#EC4899',   // Marriages - Pink
-  dtb_t: '#F59E0B', // Church Marriages - Amber
-  dtb_b: '#8B5CF6', // Burials - Purple
 };
 
 /**

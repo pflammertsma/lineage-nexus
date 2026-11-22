@@ -1,58 +1,75 @@
 import React, { useEffect, useState } from 'react';
+import { ChevronDown, PieChart } from 'lucide-react';
 import { ARCHIVE_API_BASE_URL } from '../config';
+import { getArchiveColor, getKindColor } from '../corpusColors';
+import DonutChart from './DonutChart';
 
-// Public-facing names for the register types. The admin panel's labels are
-// terse codes for someone who already knows the exports; these are for a
-// visitor who doesn't.
-const KIND_NAMES = {
-  bev: 'Population registers',
-  bsg: 'Births',
-  bsh: 'Marriages',
-  bso: 'Deaths',
-  dtb_d: 'Baptisms',
-  dtb_t: 'Church marriages',
-  dtb_b: 'Burials',
-  not: 'Notarial deeds',
+// Public-facing names for the register types. The admin panel leads with the
+// export codes for someone who already knows them; a visitor gets a name, and
+// the longer description on hover.
+const KINDS = {
+  bev: ['Population registers', 'Households and residents, as recorded by each municipality'],
+  bsg: ['Births', 'Civil birth registers, 1811 onwards'],
+  bsh: ['Marriages', 'Civil marriage registers, 1811 onwards'],
+  bso: ['Deaths', 'Civil death registers, 1811 onwards'],
+  dtb_d: ['Baptisms', 'Church baptism registers, mostly before 1811'],
+  dtb_t: ['Church marriages', 'Church marriage registers, mostly before 1811'],
+  dtb_b: ['Burials', 'Church burial registers, mostly before 1811'],
+  not: ['Notarial deeds', 'Wills, estates and contracts'],
 };
 
-const ARCHIVES_SHOWN = 8;
+const ARCHIVES_COLLAPSED = 10;
 
-// "34.4 million" — three significant figures. Exact counts move by the
-// thousands every hour while the harvest runs, so precision past that is noise.
+// "34.6 million" — three significant figures. Exact counts move by the
+// thousands every hour while the harvest runs, so precision past that is noise
+// in a headline. The lists below keep exact counts, as the admin panel does.
 const headline = new Intl.NumberFormat('en', {
   notation: 'compact', compactDisplay: 'long', maximumSignificantDigits: 3,
 });
-const short = new Intl.NumberFormat('en', {
-  notation: 'compact', compactDisplay: 'short', maximumSignificantDigits: 3,
-});
-const exact = new Intl.NumberFormat('en');
 
-function BarList({ title, rows, footer }) {
-  const max = Math.max(...rows.map((r) => r.records), 1);
+function BarRow({ label, records, max, color, description }) {
   return (
-    // min-w-0 here and on the label: a grid or flex item defaults to
-    // min-width:auto, which counts a truncated name at its full unwrapped
-    // width, so "Brabants Historisch Informatie Centrum" pushed the card 40px
-    // past a phone's edge instead of truncating.
+    <li className="text-sm" title={description}>
+      <div className="flex justify-between gap-3 mb-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-2 h-2 rounded-full shrink-0" style={{ background: color }} />
+          <span className="text-primary truncate min-w-0">{label}</span>
+        </div>
+        <span className="text-secondary font-mono text-xs tabular-nums shrink-0">
+          {records.toLocaleString('en')}
+        </span>
+      </div>
+      <div aria-hidden="true" className="h-1.5 rounded-full bg-muted overflow-hidden">
+        <div
+          className="h-full rounded-full transition-all duration-300"
+          style={{ width: `${Math.max(0.5, (records / max) * 100)}%`, background: color }}
+        />
+      </div>
+    </li>
+  );
+}
+
+function BreakdownCard({ title, donutTitle, rows, total, children }) {
+  return (
+    // min-w-0: a grid item defaults to min-width:auto, which counts a
+    // truncated name at its full unwrapped width and pushes the card past a
+    // phone's edge instead of truncating.
     <div className="card text-left min-w-0">
-      <h3 className="text-[10px] font-bold uppercase tracking-widest text-secondary mb-5">{title}</h3>
-      <ul className="space-y-3.5">
-        {rows.map((r) => (
-          <li key={r.key} title={`${exact.format(r.records)} records`}>
-            <div className="flex items-baseline justify-between gap-4 text-sm">
-              <span className="text-primary truncate min-w-0">{r.label}</span>
-              <span className="tabular-nums text-secondary shrink-0">{short.format(r.records)}</span>
-            </div>
-            <div className="mt-1.5 h-1.5 rounded-full bg-muted overflow-hidden">
-              <div
-                className="h-full rounded-full bg-accent"
-                style={{ width: `${Math.max(1, (r.records / max) * 100)}%` }}
-              />
-            </div>
-          </li>
-        ))}
-      </ul>
-      {footer && <p className="text-xs text-secondary mt-5">{footer}</p>}
+      <div className="flex items-center gap-2 mb-5">
+        <PieChart size={14} className="text-secondary shrink-0" />
+        <h3 className="text-[10px] font-bold uppercase tracking-widest text-secondary">{title}</h3>
+      </div>
+      <div className="grid gap-8 grid-cols-1 lg:grid-cols-12 items-start">
+        <div className="lg:col-span-7 min-w-0">{children}</div>
+        <div className="lg:col-span-5 flex justify-center">
+          <DonutChart
+            data={rows.map((r) => ({ key: r.key, label: r.label, value: r.records, color: r.color }))}
+            totalValue={total}
+            title={donutTitle}
+            className="w-full max-w-xs"
+          />
+        </div>
+      </div>
     </div>
   );
 }
@@ -66,6 +83,7 @@ function BarList({ title, rows, footer }) {
  */
 const CorpusStats = () => {
   const [stats, setStats] = useState(null);
+  const [showAllArchives, setShowAllArchives] = useState(false);
 
   useEffect(() => {
     if (!ARCHIVE_API_BASE_URL) return undefined;
@@ -83,11 +101,26 @@ const CorpusStats = () => {
 
   const kinds = stats.by_kind
     .filter((k) => k.records > 0)
-    .map((k) => ({ key: k.kind, label: KIND_NAMES[k.kind] || k.kind, records: k.records }));
-  const archives = stats.by_archive
-    .slice(0, ARCHIVES_SHOWN)
-    .map((a) => ({ key: a.archive, label: a.name, records: a.records }));
-  const more = stats.archive_count - archives.length;
+    .map((k, i) => ({
+      key: k.kind,
+      label: KINDS[k.kind]?.[0] || k.kind,
+      description: KINDS[k.kind]?.[1],
+      records: k.records,
+      color: getKindColor(k.kind, i),
+    }));
+  // Colors come from each archive's place in the full ranking, matching the
+  // admin panel, so expanding the list never repaints the rows above.
+  const archives = stats.by_archive.map((a, i) => ({
+    key: a.archive,
+    label: a.name,
+    description: a.name,
+    records: a.records,
+    color: getArchiveColor(i),
+  }));
+  const kindTotal = kinds.reduce((sum, k) => sum + k.records, 0);
+  const archiveTotal = archives.reduce((sum, a) => sum + a.records, 0);
+  const visibleArchives = showAllArchives ? archives : archives.slice(0, ARCHIVES_COLLAPSED);
+  const hidden = archives.length - ARCHIVES_COLLAPSED;
 
   return (
     <section className="py-24 divider">
@@ -97,17 +130,42 @@ const CorpusStats = () => {
             {headline.format(stats.total_records)}
           </p>
           <p className="text-secondary mt-3">
-            historical records indexed so far, from {stats.archive_count} Dutch{' '}
-            {stats.archive_count === 1 ? 'archive' : 'archives'}
+            {/* Not "Dutch archives": Gent, Aalst and Lommel are Flemish. */}
+            historical records indexed so far, from {stats.archive_count}{' '}
+            {stats.archive_count === 1 ? 'archive' : 'archives'} in the Netherlands and Flanders
           </p>
         </div>
-        <div className="grid md:grid-cols-2 gap-8">
-          <BarList title="By record type" rows={kinds} />
-          <BarList
-            title="Largest archives"
-            rows={archives}
-            footer={more > 0 ? `and ${more} more ${more === 1 ? 'archive' : 'archives'}` : null}
-          />
+
+        <div className="space-y-8">
+          <BreakdownCard title="Records by type" donutTitle="Record types" rows={kinds} total={kindTotal}>
+            <ul className="space-y-3">
+              {kinds.map((k) => (
+                <BarRow key={k.key} {...k} max={kinds[0].records} />
+              ))}
+            </ul>
+          </BreakdownCard>
+
+          <BreakdownCard title="Records by archive" donutTitle="Archives" rows={archives} total={archiveTotal}>
+            <ul className="space-y-3">
+              {visibleArchives.map((a) => (
+                <BarRow key={a.key} {...a} max={archives[0].records} />
+              ))}
+            </ul>
+            {hidden > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllArchives((v) => !v)}
+                aria-expanded={showAllArchives}
+                className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-accent hover:underline"
+              >
+                {showAllArchives ? 'Show top 10' : `View ${hidden} more ${hidden === 1 ? 'archive' : 'archives'}`}
+                <ChevronDown
+                  size={14}
+                  className={`transition-transform ${showAllArchives ? 'rotate-180' : ''}`}
+                />
+              </button>
+            )}
+          </BreakdownCard>
         </div>
       </div>
     </section>

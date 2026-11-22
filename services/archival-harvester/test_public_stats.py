@@ -36,7 +36,8 @@ class StubIndex:
                 "kind": {"bev": 12000000, "bsg": 8000000},
             }}
         code = params["filter"].split("=")[1].strip()
-        return {"hits": [{"institution": {"frl": "AlleFriezen"}.get(code, "")}]}
+        names = {"frl": "AlleFriezen", "arg": "Gemeentearchief Alphen aan den Rijn"}
+        return {"hits": [{"institution": names.get(code, "")}]}
 
 
 class StubClient:
@@ -61,6 +62,8 @@ check("archives sorted by size", [a["archive"] for a in body["by_archive"]], ["f
 check("name from the records themselves", body["by_archive"][0]["name"], "AlleFriezen")
 check("falls back to the static table", body["by_archive"][1]["name"],
       public.ARCHIVE_NAMES["bhi"])
+check("even the smallest archive is named from its records", body["by_archive"][2]["name"],
+      "Gemeentearchief Alphen aan den Rijn")
 check("exposes no indexing state", "is_indexing" in body, False)
 check("only the intended fields", sorted(k for k in body if k != "status"),
       ["archive_count", "by_archive", "by_kind", "total_records", "updated_at"])
