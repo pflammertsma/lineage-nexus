@@ -187,16 +187,16 @@ const CorpusStats = () => {
         <div className="grid gap-8 lg:grid-cols-2 items-start">
           <BreakdownCard title="Records by type" donutTitle="Record types" rows={kinds} total={kindTotal}>
             <ul className="space-y-3">
-              {kinds.map((k) => (
-                <BarRow key={k.key} {...k} max={kinds[0].records} />
+              {kinds.map(({ key, ...k }) => (
+                <BarRow key={key} {...k} max={kinds[0].records} />
               ))}
             </ul>
           </BreakdownCard>
 
           <BreakdownCard title="Records by archive" donutTitle="Archives" rows={archives} total={archiveTotal}>
             <ul className="space-y-3">
-              {visibleArchives.map((a) => (
-                <BarRow key={a.key} {...a} max={archives[0].records} />
+              {visibleArchives.map(({ key, ...a }) => (
+                <BarRow key={key} {...a} max={archives[0].records} />
               ))}
             </ul>
             {hidden > 0 && (

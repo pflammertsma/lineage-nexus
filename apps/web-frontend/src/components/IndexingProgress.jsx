@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight } from 'lucide-react';
+import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight, X } from 'lucide-react';
 import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
 import { kindName } from '../corpusColors';
 import { formatDuration, formatAgo } from '../utils/formatters';
@@ -67,6 +67,36 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
     }
   };
 
+  // Taking archives out of the harvest queue. Only entries still waiting: the
+  // archive being harvested is not in this list, and stopping it is a different
+  // and costlier decision. Hidden at once, so a slow refresh doesn't make the
+  // click look ignored; restored if the gateway refuses.
+  const [unqueued, setUnqueued] = useState([]);
+  const [queueError, setQueueError] = useState(null);
+
+  const unqueue = async (codes) => {
+    setQueueError(null);
+    setUnqueued((prev) => [...prev, ...codes]);
+    try {
+      const token = getIdToken ? await getIdToken() : null;
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      const all = codes.length > 1;
+      const res = await fetch(
+        `${ADMIN_API_BASE_URL}/api/v1/admin/harvest/queue/${all ? 'clear' : 'remove'}`,
+        { method: 'POST', headers, body: all ? undefined : JSON.stringify({ archive: codes[0] }) },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.status !== 'success') throw new Error(data.detail || data.error_message || `HTTP ${res.status}`);
+      if (onRefresh) onRefresh();
+    } catch (err) {
+      setUnqueued((prev) => prev.filter((c) => !codes.includes(c)));
+      setQueueError(`Could not update the queue: ${err.message}`);
+    }
+  };
+
   const handleCancelIndexing = async () => {
     setCancelling(true);
     setCancelFeedback(null);
@@ -123,7 +153,13 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   const busy = Boolean(indexing.is_indexing);
   const batch = rawBatch || (busy ? indexing.recent_batches?.[0] : null);
   const stalled = indexing.stalled_seconds;
-  const upNext = indexing.harvest_queue?.pending || [];
+  const serverPending = indexing.harvest_queue?.pending || [];
+  // Once the gateway no longer lists a removed entry, forget it, so that
+  // queueing the same archive again later shows it.
+  if (unqueued.some((code) => !serverPending.includes(code))) {
+    setUnqueued(unqueued.filter((code) => serverPending.includes(code)));
+  }
+  const upNext = serverPending.filter((code) => !unqueued.includes(code));
   // The harvester is its own container. If it is down, queued archives sit
   // there with nothing to say so. Strictly false: a gateway from before the
   // split doesn't send the field at all.
@@ -289,24 +325,50 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
 
       {/* 2. What happens next */}
       <div className="mt-6 pt-4 border-t border-border/60">
-        <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-2">Up next</p>
+        <div className="flex items-center justify-between mb-2">
+          <p className="text-[10px] uppercase tracking-widest text-secondary/70">Up next</p>
+          {upNext.length > 1 && (
+            <button
+              type="button"
+              onClick={() => unqueue(upNext)}
+              className="text-[11px] text-secondary hover:text-red-400 transition-colors cursor-pointer"
+            >
+              Clear all
+            </button>
+          )}
+        </div>
         {upNext.length > 0 ? (
           <ol className="flex flex-wrap gap-2">
-            {upNext.map((code, idx) => (
-              <li
-                key={code}
-                className="px-2.5 py-1 rounded-md bg-muted/50 border border-border text-xs text-primary flex items-center gap-1.5"
-              >
-                <span className="text-secondary/70 tabular-nums">{idx + 1}</span>
-                <span>{code.includes('.') ? `${getArchiveName(code.split('.')[0])} — ${kindName(code.split('.')[1])}` : getArchiveName(code)}</span>
-              </li>
-            ))}
+            {upNext.map((code, idx) => {
+              const label = code.includes('.')
+                ? `${getArchiveName(code.split('.')[0])} — ${kindName(code.split('.')[1])}`
+                : getArchiveName(code);
+              return (
+                <li
+                  key={code}
+                  className="pl-2.5 pr-1 py-1 rounded-md bg-muted/50 border border-border text-xs text-primary flex items-center gap-1.5"
+                >
+                  <span className="text-secondary/70 tabular-nums">{idx + 1}</span>
+                  <span>{label}</span>
+                  <button
+                    type="button"
+                    onClick={() => unqueue([code])}
+                    aria-label={`Remove ${label} from the queue`}
+                    title="Remove from the queue"
+                    className="p-0.5 rounded text-secondary/70 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <X size={12} />
+                  </button>
+                </li>
+              );
+            })}
           </ol>
         ) : (
           <p className="text-xs text-secondary">
             Nothing queued{harvesting ? ' — the queue is done after this archive' : ''}.
           </p>
         )}
+        {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
       </div>
 
       {/* Problems stay visible: they are the one thing here that needs action */}
