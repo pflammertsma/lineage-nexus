@@ -71,12 +71,17 @@ RELATION_ROLES = {
     "verkoper": "seller", "koper": "buyer",
 }
 
-# Every role that gets its own filterable fields.
+# Every role that gets its own given-name and surname filter fields: the ones
+# the search API filters on (routes/search.py). Witness, seller, buyer,
+# registered and other used to have them too, and nothing filtered on them;
+# dropping them was most of a measured 15% off the index. Those people's names
+# stay fully searchable through `names` / `names_p`, and their role through
+# `roles`. Adding a role back here means a full reindex.
 ROLES = [
     "child", "father", "mother",
     "groom", "bride",
     "groom_father", "groom_mother", "bride_father", "bride_mother",
-    "deceased", "registered", "witness", "seller", "buyer", "partner", "other",
+    "deceased", "partner",
 ]
 
 # Roles whose age is recorded, and so whose birth year can be derived.
@@ -323,7 +328,9 @@ STOP_WORDS = ["aan", "de", "den", "der", "een", "het", "in", "op", "te", "ten",
 
 def filterable_attributes():
     """Every field the API may filter on."""
-    fields = ["archive", "kind", "event_type", "event_year", "event_date",
+    # event_date is not here: it is displayed, never filtered (dates filter on
+    # date_min_num / date_max_num).
+    fields = ["archive", "kind", "event_type", "event_year",
               "date_min_num", "date_max_num", "event_place", "roles"]
     fields += ["g_" + r for r in ROLES]
     fields += ["s_" + r for r in ROLES]
@@ -368,6 +375,16 @@ def index_settings():
             "minWordSizeForTypos": {"oneTypo": 5, "twoTypos": 9},
         },
         "pagination": {"maxTotalHits": 1000},
+        # Nothing searches within facet values; the archive and record-type
+        # breakdowns use plain facet counts, which this does not affect. -3%.
+        "facetSearch": False,
+        # The last word of a query no longer matches longer words it begins:
+        # "Lammerts" stops finding "Lammertsma", "Jan" stops finding "Jansen".
+        # Those are different families and people, so it was mostly noise;
+        # spelling variation is what the phonetic keys are for, and search is
+        # submitted, not typed ahead. -5%, and it removes the prefix databases
+        # from the post-processing step that dominates long batches.
+        "prefixSearch": "disabled",
     }
 
 
