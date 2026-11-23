@@ -819,6 +819,47 @@ of engine time, and decelerating.
   15.4M documents), the trim must stay trimmed, and neither module may reintroduce
   an inline settings dict.
 
+### A2i. Disk: the index is the disk — measured 2026-11-23
+
+The host's 193 GB disk was 75% full. **139 GB of the 146 GB used is one file**,
+Meilisearch's `data.mdb`, for 35.2M records (~3.95 kB each). Everything else was
+small: 1.8 GB of Meilisearch DEBUG logs (truncated), 111 unused images and a
+3-month-old `ingest` container (removed), 2 GB reclaimed in all. v1.12 has no
+compression setting, and its file never shrinks: freed pages are reused, not
+returned to the disk.
+
+150,000 live records (30 evenly spaced slices of the index), indexed four times
+in a fresh v1.12 container, each line adding one change to the one above:
+
+| variant | per doc | vs A |
+|---|---|---|
+| **A** as deployed | 4.05 kB | — |
+| **B** + `facetSearch: false` (nothing uses facet search) | 3.92 kB | −3% |
+| **C** + drop 16 filterable fields nothing filters on | 3.46 kB | **−15%** |
+| **D** + `prefixSearch: "disabled"` | 3.23 kB | **−20%** |
+
+- C drops `event_date` (stays in the document, it is displayed), `by_*` (all
+  five; the API never filters on birth year) and `g_*` / `s_*` for witness,
+  seller, buyer, other and registered. The record JSON also shrinks 4%.
+- D's cost: a search for "Lammerts" found 908 records instead of 980; the
+  difference is names that only *start* with it ("Lammertsma"). Full words are
+  unaffected. A product decision, not a free saving.
+- Indexing time did not separate at this sample size (79–93 s each), so the
+  speed-up from skipping prefix post-processing is unmeasured here.
+
+| full corpus (51.6M) | index |
+|---|---|
+| as deployed | ~209 GB — **does not fit the 193 GB disk** |
+| C | ~178 GB |
+| D | ~167 GB |
+
+- [ ] **Enlarge the volume first.** Every option needs it: the savings only
+  appear in a rebuilt index, and a settings change reindexes all documents in
+  place (peak usage unknown), while building a second index beside the first
+  needs old + new ≈ 260 GB.
+- [ ] Then apply C (and D if prefix matching can go) to `schema.py` and
+  reindex, while nothing is harvesting.
+
 ### A2h. Telemetry made measurable
 
 - [x] **Fixed: a batch's duration was not recorded.** `elapsed_seconds` is the
