@@ -334,8 +334,9 @@ def configure_index(client) -> Any:
 
     index = client.index(INDEX_NAME)
     # One definition, in schema.py. See the note there about why this used to
-    # live in two files.
-    index.update_settings(schema.index_settings())
+    # live in two files. A change that would rebuild a populated index is held
+    # back; a new, empty index gets the full settings.
+    schema.apply_index_settings(index, log=logger)
     return index
 
 

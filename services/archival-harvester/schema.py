@@ -369,3 +369,71 @@ def index_settings():
         },
         "pagination": {"maxTotalHits": 1000},
     }
+
+
+# Settings whose change makes Meilisearch rebuild the index from every stored
+# document. On the full corpus that is a day or more of engine time, and the
+# database grows while it runs, so it must never happen as a side effect of a
+# deploy. The rest (ranking, typo rules, pagination) apply at query time.
+REINDEXING_SETTINGS = ("searchableAttributes", "filterableAttributes", "sortableAttributes",
+                       "stopWords", "proximityPrecision", "facetSearch", "prefixSearch")
+_UNORDERED = ("filterableAttributes", "sortableAttributes", "stopWords")
+
+# Meilisearch's values for settings left unset, so a setting schema.py does not
+# name compares equal to an index that never had it.
+_DEFAULTS = {"facetSearch": True, "prefixSearch": "indexingTime"}
+
+
+def settings_diff(live, desired):
+    """{setting: (live, desired)} for every setting in `desired` the index differs on."""
+    diff = {}
+    for key, want in desired.items():
+        have = live.get(key, _DEFAULTS.get(key))
+        if key in _UNORDERED:
+            same = sorted(have or []) == sorted(want or [])
+        elif isinstance(want, dict):
+            # Compare only what schema.py sets; Meilisearch returns more keys.
+            same = isinstance(have, dict) and all(have.get(k) == v for k, v in want.items())
+        else:
+            same = have == want
+        if not same:
+            diff[key] = (have, want)
+    return diff
+
+
+def apply_index_settings(index, allow_reindex=False, log=None):
+    """
+    Brings the index in line with index_settings(), except that a change which
+    would rebuild a populated index waits for allow_reindex. Returns
+    "unchanged", "applied" or "held", and logs which settings differ.
+
+    Every process that touches the index calls this on start: the gateway, the
+    harvester and each ingest. Before this guard, editing schema.py and then
+    deploying anything at all started a full rebuild.
+    """
+    import logging
+    log = log or logging.getLogger("schema")
+    desired = index_settings()
+    diff = settings_diff(index.get_settings(), desired)
+    if not diff:
+        return "unchanged"
+    reindexing = sorted(k for k in diff if k in REINDEXING_SETTINGS)
+    stats = index.get_stats()
+    count = getattr(stats, "number_of_documents", None)
+    if count is None and isinstance(stats, dict):
+        count = stats.get("numberOfDocuments", 0)
+    populated = (count or 0) > 0
+    if reindexing and populated and not allow_reindex:
+        log.warning(
+            "Index settings differ from schema.py in %s, which would rebuild all "
+            "documents; not applied. Apply deliberately, while nothing is harvesting "
+            "and the disk has room: python apply_index_settings.py --reindex",
+            ", ".join(reindexing))
+        cheap = {k: desired[k] for k in diff if k not in REINDEXING_SETTINGS}
+        if cheap:
+            index.update_settings(cheap)
+            log.info("Applied query-time settings: %s", ", ".join(sorted(cheap)))
+        return "held"
+    index.update_settings(desired)
+    log.info("Applied index settings from schema.py: %s", ", ".join(sorted(diff)))
+    return "applied"

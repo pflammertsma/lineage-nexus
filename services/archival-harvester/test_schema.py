@@ -134,6 +134,49 @@ for path in ("config.py", "ingest.py"):
     inline = _re.search(r'update_settings\(\s*\{', body)
     check("%s has no inline settings dict" % path, inline, None)
 
+# --- settings that rebuild the index wait for an explicit command ----------
+import copy as _copy
+import schema as _schema
+
+class FakeIndex:
+    def __init__(self, live, docs):
+        self.live, self.docs, self.updates = _copy.deepcopy(live), docs, []
+    def get_settings(self):
+        return _copy.deepcopy(self.live)
+    def get_stats(self):
+        return {"numberOfDocuments": self.docs}
+    def update_settings(self, body):
+        self.updates.append(body); self.live.update(_copy.deepcopy(body))
+
+def as_meili_returns(desired):
+    # Meilisearch reorders sets and fills in keys schema.py never sets.
+    live = _copy.deepcopy(desired)
+    live["filterableAttributes"] = sorted(live["filterableAttributes"], reverse=True)
+    live["stopWords"] = sorted(live["stopWords"], reverse=True)
+    live["typoTolerance"] = dict(live["typoTolerance"], disableOnWords=[], disableOnAttributes=[])
+    live.setdefault("facetSearch", True)
+    live.setdefault("prefixSearch", "indexingTime")
+    live["displayedAttributes"] = ["*"]
+    return live
+
+matching = as_meili_returns(index_settings())
+idx = FakeIndex(matching, 35_000_000)
+check("a matching index is left alone", _schema.apply_index_settings(idx), "unchanged")
+check("and receives no update", idx.updates, [])
+
+changed = dict(matching, filterableAttributes=["archive"], pagination={"maxTotalHits": 50})
+idx = FakeIndex(changed, 35_000_000)
+check("a rebuilding change to a populated index is held", _schema.apply_index_settings(idx), "held")
+check("but query-time settings still apply", idx.updates, [{"pagination": {"maxTotalHits": 1000}}])
+check("the filterable change did not reach the index", idx.live["filterableAttributes"], ["archive"])
+
+idx = FakeIndex(changed, 35_000_000)
+check("--reindex applies it", _schema.apply_index_settings(idx, allow_reindex=True), "applied")
+check("in full", idx.live["filterableAttributes"], index_settings()["filterableAttributes"])
+
+idx = FakeIndex({"filterableAttributes": []}, 0)
+check("an empty index gets everything at once", _schema.apply_index_settings(idx), "applied")
+
 if fails:
     print("\nFAILURES:")
     for f in fails: print("  -", f)

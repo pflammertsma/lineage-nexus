@@ -138,21 +138,13 @@ def ensure_meilisearch_index_settings():
   because the harvester had replaced the whole settings object behind it.
   There is now one definition and two callers of it.
 
-  Note that changing `searchableAttributes` or `filterableAttributes` makes
-  Meilisearch reindex every document, so this is not free the first time new
-  values reach a populated index.
+  A change that would rebuild every document is held back rather than applied
+  here (see schema.apply_index_settings): this runs on every gateway and
+  harvester start, and a rebuild must be a deliberate act.
   """
   try:
     import schema
-    settings = schema.index_settings()
-    meili_client.index(INDEX_NAME).update_settings(settings)
-    logger.info(
-      "Applied index settings from schema.py: %d searchable, %d filterable, "
-      "proximityPrecision=%s",
-      len(settings["searchableAttributes"]),
-      len(settings["filterableAttributes"]),
-      settings["proximityPrecision"],
-    )
+    schema.apply_index_settings(meili_client.index(INDEX_NAME), log=logger)
   except Exception as e:
     logger.warning(f"Could not auto-update Meilisearch index settings: {e}")
 
