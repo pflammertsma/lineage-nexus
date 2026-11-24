@@ -398,55 +398,9 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         </div>
       )}
 
-      {/* 2. What happens next */}
-      <div className="mt-6 pt-4 border-t border-border/60">
-        <div className="flex items-center justify-between mb-2">
-          <p className="text-[10px] uppercase tracking-widest text-secondary/70">Queue</p>
-          {upNext.length > 1 && (
-            <button
-              type="button"
-              onClick={() => unqueue(upNext)}
-              className="text-[11px] text-secondary hover:text-red-400 transition-colors cursor-pointer"
-            >
-              Clear all
-            </button>
-          )}
-        </div>
-        {upNext.length > 0 ? (
-          <ol className="flex flex-wrap gap-2">
-            {upNext.map((code, idx) => {
-              const label = code.includes('.')
-                ? `${getArchiveName(code.split('.')[0])} — ${kindName(code.split('.')[1])}`
-                : getArchiveName(code);
-              return (
-                <li
-                  key={code}
-                  className="pl-2.5 pr-1 py-1 rounded-md bg-muted/50 border border-border text-xs text-primary flex items-center gap-1.5"
-                >
-                  <span className="text-secondary/70 tabular-nums">{idx + 1}</span>
-                  <span>{label}</span>
-                  <button
-                    type="button"
-                    onClick={() => unqueue([code])}
-                    aria-label={`Remove ${label} from the queue`}
-                    title="Remove from the queue"
-                    className="p-0.5 rounded text-secondary/70 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                  >
-                    <X size={12} />
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        ) : (
-          <p className="text-xs text-secondary italic">empty</p>
-        )}
-        {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
-      </div>
-
       {/* Problems stay visible: they are the one thing here that needs action */}
       {harvesterDown && (
-        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-4 border border-red-500/40 text-red-500">
+        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-3 border border-red-500/40 text-red-500">
           <AlertTriangle size={16} className="shrink-0" />
           <p className="text-xs">
             The harvester isn&apos;t running, so queued archives won&apos;t start.
@@ -462,7 +416,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
       )}
 
       {heldForDisk && (
-        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-4 border border-amber-500/40 text-amber-500">
+        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-3 border border-amber-500/40 text-amber-500">
           <AlertTriangle size={16} className="shrink-0" />
           <p className="text-xs">
             Harvesting is paused: the disk is nearly full ({heldForDisk.free_gb} GB free, needs {heldForDisk.min_free_gb} GB).
@@ -477,7 +431,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
 
       {stallLevel && (
         <div
-          className={`flex items-start gap-2.5 rounded-lg p-3 mt-4 border ${stallLevel === 'alert'
+          className={`flex items-start gap-2.5 rounded-lg p-3 mt-3 border ${stallLevel === 'alert'
             ? 'border-red-500/40 text-red-500'
             : 'border-amber-500/40 text-amber-500'
             }`}
@@ -544,6 +498,58 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           )}
         </div>
       )}
+
+      {/* 2. What happens next */}
+      <details className="mt-5 group">
+        <summary className="text-xs text-secondary hover:text-primary cursor-pointer select-none inline-flex items-center gap-1.5">
+          <ChevronRight size={13} className="transition-transform group-open:rotate-90" />
+          Queue
+          <span className="text-secondary/70">· {upNext.length > 0 ? upNext.length : <em>empty</em>}</span>
+        </summary>
+        <div className="mt-3">
+          {upNext.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <ol className="flex flex-wrap gap-2">
+              {upNext.map((code, idx) => {
+                const label = code.includes('.')
+                  ? `${getArchiveName(code.split('.')[0])} — ${kindName(code.split('.')[1])}`
+                  : getArchiveName(code);
+                return (
+                  <li
+                    key={code}
+                    className="pl-2.5 pr-1 py-1 rounded-md bg-muted/50 border border-border text-xs text-primary flex items-center gap-1.5"
+                  >
+                    <span className="text-secondary/70 tabular-nums">{idx + 1}</span>
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      onClick={() => unqueue([code])}
+                      aria-label={`Remove ${label} from the queue`}
+                      title="Remove from the queue"
+                      className="p-0.5 rounded text-secondary/70 hover:text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+            {upNext.length > 1 && (
+              <button
+                type="button"
+                onClick={() => unqueue(upNext)}
+                className="text-[11px] text-secondary hover:text-red-400 transition-colors cursor-pointer"
+              >
+                Clear all
+              </button>
+            )}
+            </div>
+          ) : (
+            <p className="text-xs text-secondary italic">empty</p>
+          )}
+          {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
+        </div>
+      </details>
 
       {/* 3. Engine internals, for diagnosing a slow or stuck run */}
       <details className="mt-5 group">
