@@ -76,8 +76,10 @@ TARGET_MINOR=$(minor "${TARGET##*:}")
 say "Production runs Meilisearch $RUNNING; the target is $TARGET"
 [ "$(minor "$RUNNING")" != "$TARGET_MINOR" ] || die "Already on $TARGET_MINOR. Nothing to do."
 
-say "Downloading $TARGET (production is not touched)"
-sudo docker pull -q "$TARGET" > /dev/null
+if ! sudo docker image inspect "$TARGET" > /dev/null 2>&1; then
+  say "Downloading $TARGET (production is not touched)"
+  sudo docker pull -q "$TARGET" > /dev/null
+fi
 
 ON_DISK=$(index_version)
 [ "$(minor "$ON_DISK")" = "$(minor "$RUNNING")" ] || die "The index on disk says version '$ON_DISK', the engine $RUNNING. Not touching it."
