@@ -368,6 +368,14 @@ def index_settings():
             "minWordSizeForTypos": {"oneTypo": 5, "twoTypos": 9},
         },
         "pagination": {"maxTotalHits": 1000},
+        # The last word of a query no longer matches longer words it begins:
+        # "Lammerts" stops finding "Lammertsma", "Ven" stops finding "Venema".
+        # Those are different families and people, so it was mostly noise;
+        # spelling variation is what the phonetic keys are for, and search is
+        # submitted, not typed ahead. The reason to do it: building the prefix
+        # databases was 80-88% of every indexing batch on the full index, for
+        # 5% of its size (TODO.md A2j).
+        "prefixSearch": "disabled",
     }
 
 

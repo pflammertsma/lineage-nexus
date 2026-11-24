@@ -174,6 +174,19 @@ idx = FakeIndex(changed, 35_000_000)
 check("--reindex applies it", _schema.apply_index_settings(idx, allow_reindex=True), "applied")
 check("in full", idx.live["filterableAttributes"], index_settings()["filterableAttributes"])
 
+check("prefix search is off", index_settings()["prefixSearch"], "disabled")
+still_on = dict(matching, prefixSearch="indexingTime")
+idx = FakeIndex(still_on, 35_000_000)
+check("turning prefix search off on a populated index is held", _schema.apply_index_settings(idx), "held")
+check("and nothing is sent", idx.updates, [])
+idx = FakeIndex(still_on, 35_000_000)
+check("--reindex turns it off", _schema.apply_index_settings(idx, allow_reindex=True), "applied")
+check("on the index", idx.live["prefixSearch"], "disabled")
+# A harvester still running the schema from before this setting existed must
+# not turn it back on: it names no prefixSearch, so it has nothing to compare.
+older = {k: v for k, v in index_settings().items() if k != "prefixSearch"}
+check("an older schema sees no difference once it is off", _schema.settings_diff(matching, older), {})
+
 idx = FakeIndex({"filterableAttributes": []}, 0)
 check("an empty index gets everything at once", _schema.apply_index_settings(idx), "applied")
 
