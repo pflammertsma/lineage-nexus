@@ -11,6 +11,9 @@
 # engine to finish, stops the harvester, applies the settings, follows the
 # engine's task to its end, and starts the harvester again. Search stays up
 # throughout. The gateway must already run the schema.py to apply.
+#
+# It can wait a day or more. Run a copy from outside /opt/archival-harvester:
+# a deploy rewrites the files there, and bash reads a script as it runs.
 set -euo pipefail
 
 # Overridable only so the test can run this against scratch containers.
@@ -75,9 +78,20 @@ release() {
 }
 trap release EXIT
 
+# The harvester honours one such request at a time, and a newer one replaces an
+# older one. A harvester update that is already waiting therefore goes first:
+# asking now would cancel it (it did, once).
+DEADLINE=$(( $(date +%s) + WAIT_HOURS * 3600 ))
+OTHER_SAID=""
+while true; do
+  OTHER=$(queue_py 'u = q.pending_update(); print(u["id"] if u else "")')
+  [ -z "$OTHER" ] && break
+  [ "$OTHER" != "$OTHER_SAID" ] && say "waiting: harvester update $OTHER is to be applied first" && OTHER_SAID=$OTHER
+  [ "$(date +%s)" -lt "$DEADLINE" ] || die "Gave up after $WAIT_HOURS hours waiting for harvester update $OTHER. Nothing was applied."
+  sleep "$POLL"
+done
 queue_py "q.request_update('$ID', 'index-settings')"
 say "Asked the harvester to start no new archive (request $ID). Waiting for it and the engine to finish."
-DEADLINE=$(( $(date +%s) + WAIT_HOURS * 3600 ))
 LAST=""
 while true; do
   queue_py "sys.exit(0 if q.touch_update('$ID') else 1)" || die "Another update request replaced this one. Nothing was applied."
