@@ -377,6 +377,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           )}
         </div>
       ) : (
+        <div>
         <div className="flex items-center gap-2.5 text-sm">
           {busy ? (
             <>
@@ -395,6 +396,29 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               <span className="text-secondary">· last indexed {formatAgo(lastIndexTime)}</span>
             </>
           )}
+        </div>
+        {/* A batch's tasks all finish at once, when it is saved, so progress
+            within one is time spent against what recent batches took. */}
+        {busy && rawBatch && (rawBatch.overdue || Number.isFinite(rawBatch.progress_percent)) && (
+          <div className="mt-3 flex items-center gap-3">
+            <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-500 ${rawBatch.overdue ? 'bg-amber-500 animate-pulse' : 'bg-accent'}`}
+                style={{ width: `${rawBatch.overdue ? 100 : Math.max(2, Math.min(100, rawBatch.progress_percent))}%` }}
+              />
+            </div>
+            {!rawBatch.overdue && (
+              <span className="text-sm font-semibold tabular-nums text-primary shrink-0">
+                {Math.floor(rawBatch.progress_percent)}%
+              </span>
+            )}
+          </div>
+        )}
+        {busy && (queue.enqueued || 0) > 0 && (
+          <p className="mt-2 text-xs text-secondary">
+            {queue.enqueued.toLocaleString()} more task{queue.enqueued === 1 ? '' : 's'} waiting after this batch
+          </p>
+        )}
         </div>
       )}
 
@@ -564,8 +588,13 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             <dd className="text-primary tabular-nums">{(indexing.documents ?? 0).toLocaleString()}</dd>
           </div>
           <div>
-            <dt className="text-secondary/70" title="Submissions of up to 10,000 records waiting in the search engine. Capped by backpressure, so this is work in flight, not work remaining.">Engine tasks queued</dt>
-            <dd className="text-primary tabular-nums">{pending.toLocaleString()}</dd>
+            <dt className="text-secondary/70" title="Submissions of up to 10,000 records in the search engine, being processed or waiting. A batch's tasks all finish together.">Engine tasks pending</dt>
+            <dd className="text-primary tabular-nums">
+              {pending.toLocaleString()}
+              {(queue.enqueued || 0) > 0 && (
+                <span className="text-secondary font-normal"> ({queue.enqueued.toLocaleString()} waiting)</span>
+              )}
+            </dd>
           </div>
           <div>
             <dt className="text-secondary/70">Harvest rate</dt>
