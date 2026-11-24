@@ -454,7 +454,7 @@ def ingest_file(index, archive: str, kind: str, limit: Optional[int] = None,
             pass
 
 
-def _record_task_archive(task_res: Any, archive_code: str):
+def _record_task_archive(task_res: Any, archive_code: str, kind: Optional[str] = None):
     if not task_res:
         return
     task_uid = getattr(task_res, "task_uid", None) or getattr(task_res, "uid", None)
@@ -476,6 +476,19 @@ def _record_task_archive(task_res: Any, archive_code: str):
         data[str(task_uid)] = archive_code
         with open(mapping_path, "w", encoding="utf-8") as f:
             json.dump(data, f)
+        if kind:
+            # Which file each engine task holds, so a cancelled run can mark
+            # exactly the files that lost records as unfinished.
+            files_path = os.path.join(log_dir, "task_files.json")
+            try:
+                with open(files_path, "r", encoding="utf-8") as f:
+                    files = json.load(f) or {}
+            except (OSError, ValueError):
+                files = {}
+            files[str(task_uid)] = "%s.%s" % (archive_code, kind)
+            with open(files_path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(files, f)
+            os.replace(files_path + ".tmp", files_path)
     except Exception as exc:
         logger.warning("could not record task archive mapping: %s", exc)
 
@@ -551,7 +564,7 @@ def _ingest_staged(index, staged: str, archive: str, kind: str,
                 t_post_0 = time.perf_counter()
                 task_res = index.add_documents(batch)
                 http_post_sec += (time.perf_counter() - t_post_0)
-                _record_task_archive(task_res, archive)
+                _record_task_archive(task_res, archive, kind)
                 logger.info("  %s.%s: %d submitted, %d recs / %.0f MB this batch (%.0f rec/s, json_sizing: %.2fs, post: %.2fs)",
                             archive, kind, count, len(batch), batch_bytes / (1 << 20),
                             count / max(1e-6, time.time() - started), json_sizing_sec, http_post_sec)

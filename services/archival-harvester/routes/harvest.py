@@ -80,6 +80,8 @@ def queue_snapshot() -> Dict[str, Any]:
   state["worker"] = harvest_queue.worker_status()
   update = harvest_queue.pending_update()
   state["update_pending"] = {"requested_at": update["requested_at"]} if update else None
+  state["cancel_request"] = harvest_queue.cancel_request()
+  state["last_cancel"] = harvest_queue.last_cancel()
   return state
 
 
@@ -319,6 +321,32 @@ def admin_queue_harvest(req: HarvestQueueRequest):
     "current_archive": result["current"],
     "message": f"Queued {len(result['added'])} archive(s) for background processing.",
   }
+
+
+class HarvestCancelRequest(pydantic.BaseModel):
+  # after_batch: stop harvesting, drop the engine's waiting batches, let the
+  # one being processed finish. now: drop that one too.
+  mode: str = "after_batch"
+  # Also empty the queue, so the next archive does not start afterwards.
+  clear_queue: bool = False
+
+
+@router.post("/api/v1/admin/harvest/cancel", dependencies=[Depends(require_admin)])
+def admin_cancel_harvest(req: HarvestCancelRequest):
+  """Asks the harvester to cancel the archive in progress. See harvest_queue."""
+  if req.mode not in harvest_queue.CANCEL_MODES:
+    raise HTTPException(status_code=400, detail="mode must be one of: " + ", ".join(harvest_queue.CANCEL_MODES))
+  current = harvest_queue.read()["current"]
+  if not current:
+    raise HTTPException(status_code=409, detail="Nothing is being harvested.")
+  worker = harvest_queue.worker_status()
+  if not worker["alive"]:
+    raise HTTPException(status_code=409, detail="The harvester is not running, so it cannot be cancelled cleanly.")
+  if "cancel" not in (worker.get("can") or []):
+    raise HTTPException(status_code=409, detail="The harvester running now predates cancelling; "
+                        "it can once its pending update is applied.")
+  request = harvest_queue.request_cancel(current, req.mode, req.clear_queue)
+  return {"status": "success", "cancel": request}
 
 
 @router.post("/api/v1/admin/harvest/queue/clear", dependencies=[Depends(require_admin)])

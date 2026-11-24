@@ -30,6 +30,7 @@ import time
 from typing import Optional
 
 import harvest_queue
+import manifest
 
 logging.basicConfig(
   level=logging.INFO,
@@ -52,6 +53,8 @@ ENGINE_POLL_SECONDS = 3
 MIN_FREE_GB = float(os.environ.get("HARVEST_MIN_FREE_GB", "20"))
 STOP_FREE_GB = float(os.environ.get("HARVEST_STOP_FREE_GB", "8"))
 DISK_POLL_SECONDS = 30
+# How quickly a cancel from the admin panel is noticed.
+CANCEL_POLL_SECONDS = 3
 RUNBOOK = "docs/runbooks/index-rebuild.md"
 
 
@@ -82,9 +85,14 @@ def free_gb() -> float:
 
 
 class Harvester:
-  def __init__(self, engine_idle=None, sleep=time.sleep, disk_free=None):
+  def __init__(self, engine_idle=None, sleep=time.sleep, disk_free=None,
+               engine_cancel=None, dropped_tasks=None):
     self.started = time.time()
     self.held: Optional[dict] = None
+    self.cancelling: Optional[dict] = None
+    self.run_started = 0.0
+    self._engine_cancel = engine_cancel or _engine_cancel
+    self._dropped_tasks = dropped_tasks or _dropped_tasks
     self._free_gb = disk_free or free_gb
     self.current: Optional[str] = None
     self.process: Optional[subprocess.Popen] = None
@@ -156,11 +164,23 @@ class Harvester:
       return False
     code = entry["code"]
     self.current = code
+    self.run_started = self.run_started or time.time()
+
+    # A cancel that arrived while no harvester was running.
+    request = harvest_queue.cancel_request(code)
+    if request and not self.cancelling:
+      self.cancelling = request
+      return self._finish_cancel(code)
 
     if entry["stage"] == "ingesting":
       logger.info("harvesting %s (%s)", code, "delta" if entry["delta"] else "full")
+      self.run_started = time.time()
       self.ingest(code, entry["delta"])
-      if self.stopping.is_set() or self.held:
+      if self.stopping.is_set():
+        return True  # leave it as current, still ingesting
+      if self.cancelling:
+        return self._finish_cancel(code)
+      if self.held:
         return True  # leave it as current, still ingesting
       harvest_queue.mark_indexing(code)
     else:
@@ -169,7 +189,10 @@ class Harvester:
     self.wait_for_engine()
     if self.stopping.is_set():
       return True  # leave it as current, indexing
+    if self.cancelling:
+      return self._finish_cancel(code)
     harvest_queue.finish(code)
+    self.run_started = 0.0
     self.current = None
     logger.info("finished %s", code)
     return True
@@ -189,21 +212,31 @@ class Harvester:
         self.process = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, cwd=HERE)
         if self.stopping.is_set():  # a stop that arrived while starting
           self.process.terminate()
+        last_disk_check = time.time()
         while True:
           try:
-            code_ = self.process.wait(timeout=DISK_POLL_SECONDS)
+            code_ = self.process.wait(timeout=CANCEL_POLL_SECONDS)
             break
           except subprocess.TimeoutExpired:
-            if self._hold_for_disk(STOP_FREE_GB):
-              logger.warning("stopping the ingest of %s to keep the disk from filling; "
-                             "it stays queued", code)
-              self.process.terminate()
+            if not self.cancelling:
+              request = harvest_queue.cancel_request(code)
+              if request:
+                logger.info("cancel requested (%s); stopping the ingest of %s", request["mode"], code)
+                self.cancelling = request
+                self.process.terminate()
+                continue
+            if time.time() - last_disk_check >= DISK_POLL_SECONDS:
+              last_disk_check = time.time()
+              if self._hold_for_disk(STOP_FREE_GB):
+                logger.warning("stopping the ingest of %s to keep the disk from filling; "
+                               "it stays queued", code)
+                self.process.terminate()
     except Exception:
       logger.exception("ingest of %s could not run", code)
       return None
     finally:
       self.process = None
-    if code_ != 0 and not self.stopping.is_set() and not self.held:
+    if code_ != 0 and not self.stopping.is_set() and not self.held and not self.cancelling:
       # Moves on, as the in-gateway worker did: one broken export must not
       # hold up the whole queue. The log and the engine's failed tasks show it.
       logger.error("ingest of %s exited with %s", code, code_)
@@ -214,6 +247,12 @@ class Harvester:
     self._sleep(4)  # let the last submissions register
     deadline = time.time() + ENGINE_WAIT_TIMEOUT_SECONDS
     while not self.stopping.is_set() and time.time() < deadline:
+      if not self.cancelling and self.current:
+        request = harvest_queue.cancel_request(self.current)
+        if request:
+          logger.info("cancel requested (%s) while the engine indexes %s", request["mode"], self.current)
+          self.cancelling = request
+          self._cancel_engine_tasks()
       try:
         if self._engine_idle():
           return
@@ -222,6 +261,91 @@ class Harvester:
       self.stopping.wait(ENGINE_POLL_SECONDS)
     if not self.stopping.is_set():
       logger.warning("engine still busy after %ss; starting the next archive", ENGINE_WAIT_TIMEOUT_SECONDS)
+
+
+  # --- cancelling ------------------------------------------------------------
+
+  def _cancel_engine_tasks(self):
+    """Drops engine batches as the cancel mode says. Only once the ingest has stopped."""
+    statuses = "enqueued" if self.cancelling["mode"] == "after_batch" else "enqueued,processing"
+    try:
+      self._engine_cancel(statuses)
+    except Exception as exc:
+      logger.warning("could not cancel the engine's tasks: %s", exc)
+    self.cancelling["engine_cancelled"] = True
+
+  def _finish_cancel(self, code: str) -> bool:
+    """
+    After a cancel: let the engine settle, mark every file that lost records as
+    unfinished, take the archive out of the queue, and record what happened.
+    """
+    request = self.cancelling
+    if not request.get("engine_cancelled"):
+      self._cancel_engine_tasks()
+    # after_batch: the batch being processed finishes here, and is kept.
+    self.wait_for_engine()
+    if self.stopping.is_set():
+      return True  # the request is still on disk; the next start finishes it
+
+    archive = code.split(".")[0]
+    plan = harvest_queue._read_file("plan.json") or {}
+    planned = [f for f in plan.get("files") or [] if f.split(".")[0] == archive]
+    # From the start of the run, which can predate this harvester if it was
+    # restarted mid-archive.
+    since = (plan.get("started") if planned else None) or self.run_started or request["requested_at"] - 86400
+    task_files = harvest_queue._read_file("task_files.json") or {}
+    lost = set()
+    try:
+      for uid in self._dropped_tasks(since):
+        label = task_files.get(str(uid))
+        if label and label.split(".")[0] == archive:
+          lost.add(label)
+    except Exception as exc:
+      logger.warning("could not list the dropped tasks: %s", exc)
+
+    records = manifest.load()
+    redo = manifest.mark_incomplete(records, sorted(lost), "cancelled")
+    manifest.save(records)
+    kept = sorted(f for f in planned if (records.get(f) or {}).get("complete"))
+    unfinished = sorted(f for f in planned if f not in kept)
+
+    harvest_queue.finish(code)
+    if request.get("clear_queue"):
+      harvest_queue.clear()
+    harvest_queue.finish_cancel({
+      "code": code, "mode": request["mode"], "requested_at": request["requested_at"],
+      "files_kept": kept, "files_to_redo": unfinished, "lost_records_in": redo,
+      "cleared_queue": bool(request.get("clear_queue")),
+    })
+    logger.info("cancelled %s (%s): kept %s; to harvest again: %s",
+                code, request["mode"], ", ".join(kept) or "nothing", ", ".join(unfinished) or "nothing")
+    self.cancelling = None
+    self.current = None
+    self.run_started = 0.0
+    return True
+
+
+def _engine_cancel(statuses: str) -> None:
+  import urllib.request
+  from config import MEILI_HOST, MEILI_MASTER_KEY, INDEX_NAME
+  request = urllib.request.Request(
+    "%s/tasks/cancel?statuses=%s&indexUids=%s" % (MEILI_HOST, statuses, INDEX_NAME),
+    data=b"", method="POST", headers={"Authorization": "Bearer %s" % MEILI_MASTER_KEY})
+  urllib.request.urlopen(request, timeout=30).read()
+
+
+def _dropped_tasks(since: float) -> set:
+  """Engine tasks enqueued since `since` that were cancelled or failed."""
+  from telemetry import _meili_get
+  after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(since))
+  uids, start = set(), None
+  while True:
+    page = _meili_get("/tasks?statuses=canceled,failed&afterEnqueuedAt=%s&limit=1000%s"
+                      % (after, "&from=%d" % start if start is not None else ""))
+    uids.update(t["uid"] for t in page.get("results", []))
+    start = page.get("next")
+    if start is None:
+      return uids
 
 
 def _engine_idle() -> bool:

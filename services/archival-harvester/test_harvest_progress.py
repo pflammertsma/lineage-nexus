@@ -247,6 +247,95 @@ check("nothing else touched", sorted(os.listdir(tmp)), ["backup.csv.gz", "notes.
 del os.environ["INGEST_TMP_DIR"]
 
 
+# --- cancelling the archive in progress ----------------------------------------
+import manifest as manifest_mod
+
+def setup_cancel(queue):
+  reset(queue)
+  for name in ("cancel_request.json", "last_cancel.json"):
+    if os.path.exists(os.path.join(LOGS, name)):
+      os.remove(os.path.join(LOGS, name))
+  with open(os.path.join(LOGS, "plan.json"), "w", encoding="utf-8") as f:
+    json.dump({"started": time.time() - 60, "files": ["den.bev", "den.bsg", "den.bsh", "den.bso"]}, f)
+  with open(os.path.join(LOGS, "task_files.json"), "w", encoding="utf-8") as f:
+    json.dump({"1": "den.bev", "2": "den.bsg", "3": "dar.bev"}, f)
+  records = {}
+  for label in ("den.bev", "den.bsg", "dar.bev"):
+    manifest_mod.record(records, *label.split("."), {}, rows=1, records=1, max_last_changed="")
+  manifest_mod.save(records)
+
+# 1. During an ingest, after the current batch: a real child is stopped.
+setup_cancel({"current": None, "pending": ["den", "ehb"]})
+harvest_worker.HERE = fake
+harvest_worker.CANCEL_POLL_SECONDS = 0.2
+engine_calls = []
+h = harvest_worker.Harvester(
+  engine_idle=lambda: True, sleep=lambda s: None, disk_free=lambda: 100.0,
+  engine_cancel=engine_calls.append, dropped_tasks=lambda since: {2, 3})
+t = threading.Thread(target=h.run_once)
+t.start()
+began = time.time()
+while h.process is None and time.time() - began < 10:
+  time.sleep(0.05)
+harvest_queue.request_cancel("den", "after_batch", clear_queue=False)
+t.join(15)
+check("a cancel stops the ingest promptly", t.is_alive(), False)
+check("after_batch drops only the waiting batches", engine_calls, ["enqueued"])
+done = manifest_mod.load()
+check("a file that lost records is marked unfinished",
+      (done["den.bsg"]["complete"], done["den.bsg"].get("incomplete_reason")), (False, "cancelled"))
+check("a file whose records all landed stays done", done["den.bev"]["complete"], True)
+check("another archive's files are left alone", done["dar.bev"]["complete"], True)
+check("the archive leaves the queue", harvest_queue.read()["current"], None)
+check("the rest of the queue stays", harvest_queue.read()["pending"], ["ehb"])
+last = harvest_queue.last_cancel()
+check("the outcome is recorded for the panel",
+      (last["files_kept"], last["files_to_redo"]), (["den.bev"], ["den.bsg", "den.bsh", "den.bso"]))
+check("and the request is gone", harvest_queue.cancel_request(), None)
+harvest_worker.HERE = HERE
+
+# 2. While the engine indexes, immediately, emptying the queue too.
+setup_cancel({"current": None, "pending": ["den", "ehb"]})
+engine_calls = []
+class ClickedDuringIndexing(harvest_worker.Harvester):
+  def ingest(self, code, delta):
+    harvest_queue.request_cancel(code, "now", clear_queue=True)
+    return 0
+h = ClickedDuringIndexing(
+  engine_idle=lambda: bool(engine_calls), sleep=lambda s: None, disk_free=lambda: 100.0,
+  engine_cancel=engine_calls.append, dropped_tasks=lambda since: set())
+h.run_once()
+check("now drops the batch in progress too", engine_calls, ["enqueued,processing"])
+check("nothing was lost, so nothing is marked unfinished", manifest_mod.load()["den.bsg"]["complete"], True)
+check("and the queue is emptied when asked", harvest_queue.read(),
+      {"current": None, "pending": [], "delta": True, "stage": None})
+
+# 3. A request for another archive is not this one's.
+setup_cancel({"current": "den", "pending": [], "stage": "ingesting"})
+harvest_queue.request_cancel("dar", "now", clear_queue=False)
+check("a cancel aimed at another archive is ignored", harvest_queue.cancel_request("den"), None)
+
+# 4. The gateway: only a harvester that can cancel is asked to.
+from fastapi import HTTPException
+setup_cancel({"current": "den", "pending": [], "stage": "ingesting"})
+with open(os.path.join(LOGS, "worker.json"), "w", encoding="utf-8") as f:
+  json.dump({"heartbeat": time.time()}, f)  # an older harvester: no "can"
+try:
+  harvest.admin_cancel_harvest(harvest.HarvestCancelRequest(mode="now"))
+  check("an older harvester is refused", "accepted", "refused")
+except HTTPException as exc:
+  check("an older harvester is refused", (exc.status_code, "predates" in exc.detail), (409, True))
+harvest_queue.write_heartbeat(time.time(), "den")
+result = harvest.admin_cancel_harvest(harvest.HarvestCancelRequest(mode="after_batch", clear_queue=True))
+check("a current one is asked", (result["cancel"]["code"], harvest_queue.cancel_request("den")["mode"]), ("den", "after_batch"))
+reset({"current": None, "pending": []})
+try:
+  harvest.admin_cancel_harvest(harvest.HarvestCancelRequest(mode="now"))
+  check("nothing to cancel is refused", "accepted", "refused")
+except HTTPException as exc:
+  check("nothing to cancel is refused", exc.status_code, 409)
+
+
 # --- the gateway reports from the shared queue ------------------------------
 reset({"current": "dar", "pending": ["den"], "stage": "ingesting"})
 snap = harvest.queue_snapshot()

@@ -72,6 +72,11 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   // and costlier decision. Hidden at once, so a slow refresh doesn't make the
   // click look ignored; restored if the gateway refuses.
   const [unqueued, setUnqueued] = useState([]);
+  // Cancel dialog: which mode, whether to empty the queue too, and which
+  // finished cancel the admin has already dismissed.
+  const [cancelMode, setCancelMode] = useState('after_batch');
+  const [clearQueueToo, setClearQueueToo] = useState(false);
+  const [dismissedCancelAt, setDismissedCancelAt] = useState(null);
   const [queueError, setQueueError] = useState(null);
 
   const unqueue = async (codes) => {
@@ -97,30 +102,45 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
     }
   };
 
+  // With an archive in progress, the harvester cancels it: it stops the
+  // ingest, drops engine batches as the mode says, marks files that lost
+  // records as unfinished and takes the archive out of the queue. With
+  // nothing being harvested, only the engine's batches are dropped.
   const handleCancelIndexing = async () => {
     setCancelling(true);
     setCancelFeedback(null);
     try {
       const token = getIdToken ? await getIdToken() : null;
-      const res = await fetch(`${ADMIN_API_BASE_URL}/api/v1/admin/indexing/cancel`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-      const data = await res.json();
-      if (data.status === 'success') {
-        setCancelFeedback({ type: 'success', text: 'All active and queued indexing tasks cancelled.' });
-        if (onRefresh) onRefresh();
-      } else {
-        setCancelFeedback({ type: 'error', text: data.error_message || 'Failed to cancel tasks.' });
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      };
+      const harvestCancel = Boolean(indexing?.harvest_queue?.current);
+      const res = harvestCancel
+        ? await fetch(`${ADMIN_API_BASE_URL}/api/v1/admin/harvest/cancel`, {
+          method: 'POST', headers, body: JSON.stringify({ mode: cancelMode, clear_queue: clearQueueToo }),
+        })
+        : await fetch(`${ADMIN_API_BASE_URL}/api/v1/admin/indexing/cancel?mode=${cancelMode}`, {
+          method: 'POST', headers,
+        });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.status !== 'success') {
+        throw new Error(data.detail || data.error_message || `HTTP ${res.status}`);
       }
+      if (!harvestCancel) {
+        setCancelFeedback({
+          type: 'success',
+          text: cancelMode === 'now'
+            ? 'Indexing cancelled.'
+            : 'Waiting batches dropped; the batch in progress finishes.',
+        });
+      }
+      setConfirmCancelOpen(false);
+      if (onRefresh) onRefresh();
     } catch (err) {
-      setCancelFeedback({ type: 'error', text: err.message || 'Network error submitting cancellation.' });
+      setCancelFeedback({ type: 'error', text: `Could not cancel: ${err.message || 'network error'}` });
     } finally {
       setCancelling(false);
-      setConfirmCancelOpen(false);
     }
   };
 
@@ -172,6 +192,17 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   // A harvester update waiting for the archive in progress (deploy_harvester.sh
   // --when-idle). Queued archives start once it is applied.
   const updatePending = Boolean(indexing.harvest_queue?.update_pending);
+  const hq = indexing.harvest_queue || {};
+  const cancelPending = hq.cancel_request && hq.cancel_request.code === hq.current ? hq.cancel_request : null;
+  const lastCancel = hq.last_cancel;
+  const showLastCancel = Boolean(lastCancel) && lastCancel.finished_at > Date.now() / 1000 - 3600
+    && lastCancel.finished_at !== dismissedCancelAt;
+  // The batch the engine is processing is the work a cancel can keep; the
+  // waiting ones have had nothing spent on them yet.
+  const batchRecords = rawBatch?.documents;
+  const batchEta = rawBatch?.eta_seconds;
+  const waitingBatches = queue.enqueued || 0;
+  const fileName = (label) => kindName(String(label).split('.')[1]);
   const heldForDisk = indexing.harvest_queue?.worker_held?.reason === 'low_disk'
     ? indexing.harvest_queue.worker_held
     : null;
@@ -232,6 +263,23 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         </div>
       )}
 
+      {showLastCancel && (
+        <div className="p-3 rounded-lg mb-4 text-xs flex items-start justify-between gap-2 border bg-green-500/10 border-green-500/30 text-green-400">
+          <span>
+            Cancelled {getArchiveName(String(lastCancel.code).split('.')[0])}
+            {lastCancel.mode === 'after_batch' ? ' after its batch' : ''}.
+            {' '}{lastCancel.files_kept?.length
+              ? `Kept: ${lastCancel.files_kept.map(fileName).join(', ')}.`
+              : 'No file was finished.'}
+            {lastCancel.files_to_redo?.length
+              ? ` Harvested again next time: ${lastCancel.files_to_redo.map(fileName).join(', ')}.`
+              : ''}
+            {lastCancel.cleared_queue ? ' The queue was emptied.' : ''}
+          </span>
+          <button type="button" onClick={() => setDismissedCancelAt(lastCancel.finished_at)} className="hover:opacity-80 cursor-pointer font-bold px-1" aria-label="Dismiss">✕</button>
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-3 mb-5 flex-wrap">
         <div className="flex items-center gap-2">
           <Layers size={14} className="text-secondary" />
@@ -245,9 +293,10 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               onClick={() => setConfirmCancelOpen(true)}
               variant="danger"
               icon={XCircle}
-              title="Stop the current harvest and everything queued in the search engine"
+              disabled={Boolean(cancelPending)}
+              title={cancelPending ? 'Cancelling' : 'Stop the current harvest or the engine\'s indexing'}
             >
-              Cancel
+              {cancelPending ? 'Cancelling…' : 'Cancel'}
             </Button>
           )}
           <Button
@@ -308,6 +357,14 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             )}
           </div>
           {statusLine && <p className="mt-2 text-xs text-secondary">{statusLine}</p>}
+          {cancelPending && (
+            <p className="mt-2 text-xs text-amber-500 flex items-center gap-1.5">
+              <Loader2 size={12} className="animate-spin shrink-0" />
+              {cancelPending.mode === 'after_batch'
+                ? `Cancelling: the engine finishes its current batch${Number.isFinite(batchEta) && batchEta > 0 ? `, about ${formatDuration(batchEta)}` : ''}, then this archive stops.`
+                : 'Cancelling now.'}
+            </p>
+          )}
         </div>
       ) : (
         <div className="flex items-center gap-2.5 text-sm">
@@ -334,7 +391,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
       {/* 2. What happens next */}
       <div className="mt-6 pt-4 border-t border-border/60">
         <div className="flex items-center justify-between mb-2">
-          <p className="text-[10px] uppercase tracking-widest text-secondary/70">Up next</p>
+          <p className="text-[10px] uppercase tracking-widest text-secondary/70">Queue</p>
           {upNext.length > 1 && (
             <button
               type="button"
@@ -372,9 +429,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             })}
           </ol>
         ) : (
-          <p className="text-xs text-secondary">
-            Nothing queued{harvesting ? ' — the queue is done after this archive' : ''}.
-          </p>
+          <p className="text-xs text-secondary italic">empty</p>
         )}
         {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
         {updatePending && (
@@ -570,33 +625,111 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
 
       {confirmCancelOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="bg-card border border-border rounded-xl p-5 max-w-md w-full shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-red-400">
+          <div role="dialog" aria-modal="true" aria-labelledby="cancel-title"
+            className="bg-card border border-border rounded-xl p-5 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center gap-3">
               <AlertTriangle size={20} className="shrink-0 text-red-400" />
-              <h3 className="text-sm font-bold text-primary">Cancel Active Indexing?</h3>
+              <h3 id="cancel-title" className="text-sm font-bold text-primary">
+                {hq.current ? `Cancel harvesting ${getArchiveName(String(hq.current).split('.')[0])}?` : 'Cancel indexing?'}
+              </h3>
             </div>
-            <p className="text-xs text-secondary leading-relaxed">
-              Are you sure you want to cancel all enqueued and currently processing tasks in Meilisearch?
-              Active batch processing will be aborted by the engine.
-            </p>
-            <div className="flex items-center justify-end gap-3 pt-2">
+
+            {hq.current && !hq.can_cancel ? (
+              <p className="text-xs text-secondary leading-relaxed">
+                The harvester running now predates clean cancelling, so it cannot be stopped from here
+                without losing track of what it finished.
+                {updatePending
+                  ? ' Its update is waiting and applies when this archive is done; cancelling works from then on.'
+                  : ' Update the harvester (pnpm deploy:harvester -- --when-idle) and cancelling works from then on.'}
+              </p>
+            ) : (
+              <>
+                <fieldset className="space-y-2">
+                  <legend className="sr-only">When to cancel</legend>
+                  {[
+                    {
+                      value: 'after_batch',
+                      title: 'After the current batch',
+                      eta: Number.isFinite(batchEta) && batchEta > 0 ? `about ${formatDuration(batchEta)}` : null,
+                      detail: rawBatch
+                        ? `The engine finishes the batch it is working on${Number.isFinite(batchRecords) ? ` (${batchRecords.toLocaleString()} records)` : ''}, so that work is kept.`
+                        : 'Nothing is being processed right now, so this stops straight away.',
+                    },
+                    {
+                      value: 'now',
+                      title: 'Immediately',
+                      eta: null,
+                      detail: rawBatch
+                        ? `The batch in progress${Number.isFinite(batchRecords) ? ` (${batchRecords.toLocaleString()} records)` : ''} is dropped as well.`
+                        : 'Stops straight away.',
+                    },
+                  ].map((option) => (
+                    <label
+                      key={option.value}
+                      className={`flex items-start gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${cancelMode === option.value ? 'border-red-500/50 bg-red-500/5' : 'border-border hover:bg-muted/40'}`}
+                    >
+                      <input
+                        type="radio"
+                        name="cancel-mode"
+                        value={option.value}
+                        checked={cancelMode === option.value}
+                        onChange={() => setCancelMode(option.value)}
+                        className="mt-0.5 accent-red-500"
+                      />
+                      <span className="min-w-0">
+                        <span className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-semibold text-primary">{option.title}</span>
+                          {option.eta && <span className="text-[11px] text-secondary tabular-nums shrink-0">{option.eta}</span>}
+                        </span>
+                        <span className="block text-[11px] text-secondary leading-relaxed mt-0.5">{option.detail}</span>
+                      </span>
+                    </label>
+                  ))}
+                </fieldset>
+
+                <p className="text-[11px] text-secondary leading-relaxed">
+                  {waitingBatches > 0
+                    ? `Either way, the ${waitingBatches} batch${waitingBatches === 1 ? '' : 'es'} still waiting ${waitingBatches === 1 ? 'is' : 'are'} dropped. `
+                    : ''}
+                  {hq.current
+                    ? 'Harvesting stops within seconds. Files whose records all reached the index stay done; the rest are harvested again next time.'
+                    : 'Dropped records are not searchable until their archive is harvested again.'}
+                </p>
+
+                {hq.current && upNext.length > 0 && (
+                  <label className="flex items-center gap-2 text-xs text-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={clearQueueToo}
+                      onChange={(e) => setClearQueueToo(e.target.checked)}
+                      className="accent-red-500"
+                    />
+                    Also empty the queue ({upNext.length} archive{upNext.length === 1 ? '' : 's'}), so the next one does not start
+                  </label>
+                )}
+              </>
+            )}
+
+            <div className="flex items-center justify-end gap-3 pt-1">
               <button
                 type="button"
                 onClick={() => setConfirmCancelOpen(false)}
                 disabled={cancelling}
                 className="px-3 py-1.5 text-xs text-secondary hover:text-primary transition-colors cursor-pointer"
               >
-                Keep Indexing
+                {hq.current && !hq.can_cancel ? 'Close' : hq.current ? 'Keep harvesting' : 'Keep indexing'}
               </button>
-              <button
-                type="button"
-                onClick={handleCancelIndexing}
-                disabled={cancelling}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors cursor-pointer flex items-center gap-2"
-              >
-                {cancelling && <Loader2 size={13} className="animate-spin" />}
-                {cancelling ? 'Cancelling...' : 'Yes, cancel indexing'}
-              </button>
+              {!(hq.current && !hq.can_cancel) && (
+                <button
+                  type="button"
+                  onClick={handleCancelIndexing}
+                  disabled={cancelling}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors cursor-pointer flex items-center gap-2"
+                >
+                  {cancelling && <Loader2 size={13} className="animate-spin" />}
+                  {cancelling ? 'Cancelling…' : hq.current ? 'Cancel harvest' : 'Cancel indexing'}
+                </button>
+              )}
             </div>
           </div>
         </div>

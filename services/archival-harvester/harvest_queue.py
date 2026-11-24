@@ -225,6 +225,9 @@ def write_heartbeat(started: float, current: Optional[str], held: Optional[dict]
     # Why the harvester is not starting queued work, e.g. low disk. None when
     # it is free to run.
     "held": held,
+    # What this harvester supports, so the gateway can tell an older one
+    # apart instead of sending it requests it would ignore.
+    "can": ["cancel"],
   })
 
 
@@ -237,7 +240,8 @@ def worker_status(now: Optional[float] = None) -> Dict[str, Any]:
     return {"alive": False, "last_seen_seconds": None, "held": None}
   age = max(0, int(now - beat))
   alive = age < WORKER_STALE_SECONDS
-  return {"alive": alive, "last_seen_seconds": age, "held": data.get("held") if alive else None}
+  return {"alive": alive, "last_seen_seconds": age, "held": data.get("held") if alive else None,
+          "can": (data.get("can") or []) if alive else []}
 
 
 # --- updates that wait for the current archive -----------------------------
@@ -301,3 +305,47 @@ def update_ready(now: Optional[float] = None) -> bool:
   worker = worker_status(now)
   held = (worker.get("held") or {}).get("reason")
   return not state["pending"] or not worker["alive"] or held == "update_pending"
+
+
+# --- cancelling the archive in progress -------------------------------------
+#
+# The gateway writes cancel_request.json; the harvester acts on it. Two modes:
+#   after_batch  stop harvesting, drop the engine batches that are only
+#                waiting, and let the one being processed finish, so the work
+#                already spent on it is kept
+#   now          drop the batch in progress too
+# Either way the archive leaves the queue, and every file whose records did
+# not all reach the index is marked unfinished, so it is harvested again next
+# time. The result is kept in last_cancel.json for the admin panel.
+CANCEL_MODES = ("after_batch", "now")
+
+
+def request_cancel(code: str, mode: str, clear_queue: bool) -> Dict[str, Any]:
+  if mode not in CANCEL_MODES:
+    raise ValueError("mode must be one of %s" % ", ".join(CANCEL_MODES))
+  request = {"code": code, "mode": mode, "clear_queue": bool(clear_queue), "requested_at": time.time()}
+  _write_file("cancel_request.json", request)
+  return request
+
+
+def cancel_request(code: Optional[str] = None) -> Optional[Dict[str, Any]]:
+  """The pending cancel, if any; with `code`, only one aimed at that archive."""
+  data = _read_file("cancel_request.json")
+  if not isinstance(data, dict) or data.get("mode") not in CANCEL_MODES:
+    return None
+  if code is not None and data.get("code") != code:
+    return None
+  return data
+
+
+def finish_cancel(result: Dict[str, Any]) -> None:
+  _write_file("last_cancel.json", dict(result, finished_at=time.time()))
+  try:
+    os.remove(_path("cancel_request.json"))
+  except OSError:
+    pass
+
+
+def last_cancel() -> Optional[Dict[str, Any]]:
+  data = _read_file("last_cancel.json")
+  return data if isinstance(data, dict) else None

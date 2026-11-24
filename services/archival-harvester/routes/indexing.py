@@ -295,12 +295,18 @@ def admin_coverage():
 
 
 @router.post("/api/v1/admin/indexing/cancel", dependencies=[Depends(require_admin)])
-def admin_cancel_indexing():
-  """Cancels all active and enqueued Meilisearch tasks."""
+def admin_cancel_indexing(mode: str = Query("now", pattern="^(now|after_batch)$")):
+  """
+  Cancels the engine's tasks when nothing is being harvested (an archive in
+  progress is cancelled through /admin/harvest/cancel, which also stops the
+  harvester and records what was lost). after_batch drops only the waiting
+  batches and lets the one being processed finish; now drops that one too.
+  """
   import urllib.request
+  statuses = "enqueued" if mode == "after_batch" else "enqueued,processing"
   try:
     req = urllib.request.Request(
-      f"{MEILI_HOST}/tasks/cancel?statuses=enqueued,processing",
+      f"{MEILI_HOST}/tasks/cancel?statuses={statuses}&indexUids={INDEX_NAME}",
       data=b"",
       headers={
         "Authorization": f"Bearer {MEILI_MASTER_KEY}",
@@ -684,6 +690,10 @@ def admin_indexing():
       "worker_held": harvest_queue_state["worker"].get("held"),
       # A harvester update waiting for the archive in progress to finish.
       "update_pending": harvest_queue_state.get("update_pending"),
+      # Whether the running harvester can cancel the archive in progress.
+      "can_cancel": "cancel" in (harvest_queue_state["worker"].get("can") or []),
+      "cancel_request": harvest_queue_state.get("cancel_request"),
+      "last_cancel": harvest_queue_state.get("last_cancel"),
     },
     "current_batch": current,
     "current_ingest": ingest_status,

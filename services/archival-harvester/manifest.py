@@ -167,6 +167,22 @@ def record(
     return manifest[key]
 
 
+def mark_incomplete(manifest: Dict[str, Any], labels, reason: str) -> list:
+    """
+    Marks files whose records did not all reach the index as unfinished, so
+    the next run harvests them again instead of skipping them as done. Returns
+    the labels it changed.
+    """
+    changed = []
+    for label in labels:
+        entry = manifest.get(label)
+        if isinstance(entry, dict) and entry.get("complete"):
+            entry["complete"] = False
+            entry["incomplete_reason"] = reason
+            changed.append(label)
+    return changed
+
+
 def merge(into: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
     """Adds `other`'s entries to `into`, keeping the more recent harvest of each file."""
     for key, entry in (other or {}).items():
