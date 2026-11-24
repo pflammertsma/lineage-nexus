@@ -504,7 +504,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         <summary className="text-xs text-secondary hover:text-primary cursor-pointer select-none inline-flex items-center gap-1.5">
           <ChevronRight size={13} className="transition-transform group-open:rotate-90" />
           Queue
-          <span className="text-secondary/70">· {upNext.length > 0 ? upNext.length : <em>empty</em>}</span>
+          <span className="text-secondary/70 group-open:hidden">· {upNext.length > 0 ? upNext.length : <em>empty</em>}</span>
         </summary>
         <div className="mt-3">
           {upNext.length > 0 ? (
