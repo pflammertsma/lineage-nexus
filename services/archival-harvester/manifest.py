@@ -36,9 +36,15 @@ import time
 import urllib.request
 from typing import Any, Dict, Optional, Tuple
 
+# On the shared /ingest-logs volume, like the queue. The default used to be
+# /logs, which is not a volume in any container: the manifest lived inside
+# whichever container ran the ingest and was thrown away with it, so no
+# completed file was ever remembered across a deploy, delta harvests had no
+# watermark, and the gateway (which reads /ingest-logs) showed every file as
+# "not yet harvested".
 MANIFEST_PATH = os.environ.get(
     "HARVEST_MANIFEST_PATH",
-    os.path.join(os.environ.get("INGEST_LOG_DIR", "/logs"), "harvest_manifest.json"),
+    os.path.join(os.environ.get("INGEST_LOG_DIR", "/ingest-logs"), "harvest_manifest.json"),
 )
 
 
@@ -159,6 +165,17 @@ def record(
         "first_harvested_at": previous.get("first_harvested_at") or int(time.time()),
     }
     return manifest[key]
+
+
+def merge(into: Dict[str, Any], other: Dict[str, Any]) -> Dict[str, Any]:
+    """Adds `other`'s entries to `into`, keeping the more recent harvest of each file."""
+    for key, entry in (other or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        current = into.get(key)
+        if not isinstance(current, dict) or (entry.get("harvested_at") or 0) > (current.get("harvested_at") or 0):
+            into[key] = entry
+    return into
 
 
 def summary(manifest: Dict[str, Any]) -> Dict[str, Any]:

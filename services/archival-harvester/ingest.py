@@ -463,7 +463,7 @@ def _record_task_archive(task_res: Any, archive_code: str):
     if not task_uid:
         return
     try:
-        log_dir = os.environ.get("INGEST_LOG_DIR", "/logs")
+        log_dir = os.environ.get("INGEST_LOG_DIR", "/ingest-logs")
         os.makedirs(log_dir, exist_ok=True)
         mapping_path = os.path.join(log_dir, "task_archives.json")
         data = {}
@@ -700,7 +700,8 @@ def main() -> int:
         with ThreadPoolExecutor(max_workers=8) as pool:
             sizes = {label: n for label, n in pool.map(_size, plan) if n}
     try:
-        plan_dir = os.environ.get("INGEST_LOG_DIR", "/logs")
+        # The shared volume, where the gateway reads it (see manifest.py).
+        plan_dir = os.environ.get("INGEST_LOG_DIR", "/ingest-logs")
         os.makedirs(plan_dir, exist_ok=True)
         with open(os.path.join(plan_dir, "plan.json"), "w", encoding="utf-8") as handle:
             json.dump({"started": time.time(), "files": plan, "bytes": sizes}, handle)

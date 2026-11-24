@@ -73,9 +73,56 @@ heartbeat_after() {
   return 1
 }
 
+# Harvesters before 2026-11-24 kept the harvest manifest (which files are done)
+# and the batch-to-archive map in /logs inside their own container, which is
+# deleted with it. Copies them out of the old container, once it has stopped,
+# merged into the shared volume. Does nothing for a harvester that already
+# writes to the volume: its /logs does not exist.
+carry_over_records() {
+  sudo docker container inspect harvester > /dev/null 2>&1 || return 0
+  local tmp
+  tmp=$(sudo mktemp -d)
+  for name in harvest_manifest.json task_archives.json; do
+    sudo docker cp "harvester:/logs/$name" "$tmp/$name" > /dev/null 2>&1 || true
+  done
+  if sudo test -s "$tmp/harvest_manifest.json" || sudo test -s "$tmp/task_archives.json"; then
+    sudo env PYTHONDONTWRITEBYTECODE=1 python3 - "$tmp" "$LOGS" "$ROOT" <<'PY'
+import json, os, sys
+tmp, logs, root = sys.argv[1:4]
+sys.path.insert(0, root)
+import manifest
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+old = read(os.path.join(tmp, "harvest_manifest.json"))
+if old:
+    target = os.path.join(logs, "harvest_manifest.json")
+    merged = manifest.merge(manifest.load(target), old)
+    manifest.save(merged, target)
+    print("▸ Carried over %d file record(s) from the old harvester" % len(old))
+tasks = read(os.path.join(tmp, "task_archives.json"))
+if tasks:
+    target = os.path.join(logs, "task_archives.json")
+    merged = dict(tasks, **read(target))
+    with open(target + ".tmp", "w", encoding="utf-8") as handle:
+        json.dump(merged, handle)
+    os.replace(target + ".tmp", target)
+PY
+  fi
+  sudo rm -rf "$tmp"
+}
+
 # Replaces the running harvester with $1, rolling back if it does not report in.
 swap_to() {
   local image="$1" env_file="$2"
+  sudo docker stop -t 30 harvester > /dev/null 2>&1 || true
+  carry_over_records
   if sudo docker image inspect archival-harvester:latest >/dev/null 2>&1; then
     sudo docker tag archival-harvester:latest archival-harvester:previous
     local rollback=1

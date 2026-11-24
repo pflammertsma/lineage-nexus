@@ -82,6 +82,20 @@ check("summary rolls up by archive", [a["archive"] for a in s["archives"]], ["ar
 check("and flags incomplete files",
       [a["incomplete"] for a in s["archives"] if a["archive"] == "arg"], [1])
 
+# Carrying a manifest out of an old harvester container keeps the newer
+# harvest of each file, whichever side it is on.
+shared = {"dar.bev": {"harvested_at": 100, "records": 1}, "dar.bsg": {"harvested_at": 300, "records": 2}}
+old = {"dar.bev": {"harvested_at": 200, "records": 3}, "dar.bsg": {"harvested_at": 250, "records": 4},
+       "den.bev": {"harvested_at": 400, "records": 5}, "junk": "not an entry"}
+merged = manifest.merge(shared, old)
+check("merge takes the newer harvest of a file", merged["dar.bev"]["records"], 3)
+check("and keeps the newer one it already had", merged["dar.bsg"]["records"], 2)
+check("and adds files it did not know", merged["den.bev"]["records"], 5)
+check("and ignores anything that is not an entry", "junk" in merged, False)
+check("the default location is the shared volume",
+      manifest.MANIFEST_PATH.replace("\\", "/").startswith(os.environ.get("INGEST_LOG_DIR", "/ingest-logs").replace("\\", "/"))
+      or "HARVEST_MANIFEST_PATH" in os.environ, True)
+
 if fails:
     print("\nFAILURES:")
     for f in fails: print("  -", f)
