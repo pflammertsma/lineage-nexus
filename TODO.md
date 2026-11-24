@@ -932,8 +932,25 @@ settings, used bytes per record, 2.81 kB in all):
   engine): copy, compact, verify, the settings guard, the client's
   `add_documents`, and every gateway endpoint the deploy probes. Not tested:
   `prepare.sh`, `swap.sh` and `cleanup.sh` themselves, which need the host.
-- [ ] A fork is only worth it for document compression; decide after the
-  rebuild, with real per-database sizes from the full index.
+- [x] **Upgraded in place 2026-11-24, 04:02 UTC, without a backup** (the user's
+  call): `ops/upgrade_engine.sh`, started by a waiter once the harvester and
+  the engine were idle. 1.12.8 -> 1.58.0 in 7 minutes for 36.1M records; record
+  count and five probe searches unchanged; the settings guard reports the
+  index as matching. The rebuild no longer upgrades anything, it only trims.
+- What v1.58 shows on the real index (36.5M records, same day):
+  - **148.9 GB file, 121.6 GB used: 18% slack** (27 GB) that only compaction
+    returns, and compaction needs a second disk.
+  - Stored documents 50%, per-document filter copies 30%, all word and prefix
+    databases together 9%. The sample's picture holds.
+  - **Batches are no faster.** 6,931 s for 30,703 records and 8,030 s for
+    369,727, against 5,155 s and 5,662 s for like batches just before.
+  - **"post-processing words" is 80-88% of every batch** (6,132 s and 6,386 s
+    of those two). That step builds the prefix databases, 5% of the index.
+    `prefixSearch: disabled` is therefore worth roughly a fivefold cut in batch
+    time, at the cost to partial-name matching measured above.
+- [ ] Decide: turn prefix search off in place now, rather than waiting for the
+  rebuild. Untested: how long v1.58 takes to apply that one setting to 149 GB.
+- [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable
 
