@@ -863,6 +863,72 @@ in a fresh v1.12 container, each line adding one change to the one above:
   disk is nearly full". Before then: pay-as-you-go account and a $5 budget
   alert (runbook step 0).
 
+### A2j. Engine version: v1.12.8 against v1.58.0 — measured 2026-11-24
+
+We run Meilisearch **1.12.8** (image built January 2025); upstream is at 1.58.0.
+The pin dates from the first deploy script and has no recorded reason. Asked
+whether to upgrade or to fork the engine, so: 150,000 live records (same
+sampling as A2i), indexed in both versions on 2 cores with 3 GiB indexing
+memory, 154 queries run through the gateway's own `admin_query` /
+`search_records` against each.
+
+| variant | file per doc | after compaction |
+|---|---|---|
+| v1.12, as deployed | 3.81 kB | not available |
+| v1.12, trimmed (`index-trim`) | 3.10 kB | not available |
+| v1.58, as deployed | 3.82 kB | 3.31 kB (−13%) |
+| v1.58, trimmed | 3.10 kB | 2.81 kB (−10%) |
+
+- **Upgrading does not shrink the index.** Same bytes per record in both
+  versions. What v1.58 adds is the compaction task (`POST /indexes/records/compact`,
+  since v1.23), which needs temporary space of about the index's size.
+- **Search is unchanged by the version.** All 154 queries returned the same
+  records in the same order in v1.12 and v1.58, for both settings. One visible
+  difference: v1.58 reports `estimatedTotalHits` above `maxTotalHits` (6,375
+  where v1.12 said 1,000).
+- **The trim changes results on about half the queries**, in both versions,
+  because of `prefixSearch: disabled`: "Otter" 562 → 384, a four-letter start
+  such as "Corn" 13,103 → 53. That is the known cost from A2i, now sized.
+- **In-place upgrade works on the sample**: `--upgrade-db` took the v1.12 index
+  to v1.58 in under a second, and it then answered all 154 queries exactly like
+  a fresh v1.58 build. Without the flag v1.58 refuses to start on a v1.12
+  index. Unmeasured at 139 GB, and it is not atomic.
+- **Speed is not shown at this size.** With nothing cached, adding 5,000
+  records read 41–48% of the file in v1.12 and 44–52% in v1.58 (deployed
+  settings); trimmed, 33–38% and 28–35%. So the trim cuts disk reads by a third
+  to a half, and the upgrade by itself does not cut them. In v1.58 "post-processing words" took
+  436 ms with prefix search on and 31 ms with it off. Each such batch also grew
+  the file by 14% for 3% more records (rewritten pages, reused later).
+
+Where the bytes are (v1.58 reports sizes per internal database; trimmed
+settings, used bytes per record, 2.81 kB in all):
+
+| part | per doc | share |
+|---|---|---|
+| stored documents | 1.44 kB | 51% |
+| per-document copies of filter values (`fieldIdDocidFacetStrings`, `…F64S`) | 0.79 kB | 28% |
+| filter lookup trees | 0.25 kB | 9% |
+| word databases | 0.24 kB | 8% |
+| id map and the rest | 0.09 kB | 3% |
+
+- The word databases, where the engine's indexing work has been improved since
+  v1.12, are 8% of the index. Stored documents and the per-document filter
+  copies are 79%, and no release since v1.12 touches either.
+- Equality-only filters (v1.14 granular `filterableAttributes`) saved 2%: they
+  drop the lookup-tree levels but keep the per-document copies.
+  `wordPosition.enabled: false` (v1.58) saved 4% and reordered results on 114
+  of 154 queries. Neither is worth taking.
+- A stored record is 1.09 kB of JSON, a third of it the `persons` list. One
+  record compresses 2.3x on its own and 7.2x in a block of 2,000, so compressed
+  document storage is the one fork target with a large pay-off (an estimated
+  quarter to a third of the trimmed index, not built or measured). Upstream
+  has none.
+
+- [ ] Decide: build the planned rebuild on v1.58 (one line,
+  `ops/rebuild/common.sh`) and compact before the swap.
+- [ ] A fork is only worth it for document compression; decide after the
+  rebuild, with real per-database sizes from the full index.
+
 ### A2h. Telemetry made measurable
 
 - [x] **Fixed: a batch's duration was not recorded.** `elapsed_seconds` is the
