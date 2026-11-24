@@ -949,7 +949,18 @@ settings, used bytes per record, 2.81 kB in all):
     `prefixSearch: disabled` is therefore worth roughly a fivefold cut in batch
     time, at the cost to partial-name matching measured above.
 - [ ] Decide: turn prefix search off in place now, rather than waiting for the
-  rebuild. Untested: how long v1.58 takes to apply that one setting to 149 GB.
+  rebuild. Measured on a sample (160,000 records, built in v1.12, upgraded to
+  v1.58, then `prefixSearch: disabled` as the only change):
+  - It works in place and the prefix databases are gone afterwards.
+  - It is not a cheap delete: the engine passes every document through facet
+    and word extraction again (8 s + 20 s of a 29 s task; a full load of the
+    same records took about 25 s). Expect hours on 36.5M records, with
+    harvesting queued behind it and search up. Unmeasured at that size.
+  - The file grew 6% during the task and did not shrink; used space fell 5%.
+  - "post-processing words" on a 5,000-record batch: 343 ms before, 31 ms
+    after. The batch as a whole: 1.9 s to 1.35 s.
+  - 83 of 153 queries return different records, none fail. Short names lose
+    most: "Ven" 59,153 hits to 1,150, "Hes" 718 to 28.
 - [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable
