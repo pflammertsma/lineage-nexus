@@ -35,7 +35,10 @@ check("5 min into a 60 min batch: 55 left", history_eta(history + now, 4, "docum
 now += [{"event": "sample", "batch_uid": 4, "step": "post-processing words", "elapsed_seconds": 30 * 60}]
 check("10 min into its last 30 min step: 20 left", history_eta(history + now, 4, "post-processing words", 40 * 60), 20 * 60)
 
-check("overrunning a step never reaches zero", history_eta(history + now, 4, "post-processing words", 90 * 60) > 0, True)
+check("a step that runs long counts down to the usual batch length",
+      history_eta(history + now, 4, "document", 15 * 60), 45 * 60)
+check("and keeps moving", history_eta(history + now, 4, "document", 16 * 60), 44 * 60)
+check("past the usual batch length it is overdue (0)", history_eta(history + now, 4, "post-processing words", 90 * 60), 0)
 
 check("an unknown step falls back to the whole-batch estimate",
       history_eta(history, 4, "settings", 600), 50 * 60)

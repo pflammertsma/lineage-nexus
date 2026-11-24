@@ -211,7 +211,8 @@ def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float) -> Optiona
   """
   Seconds left in the batch being processed, from recent finished batches:
   the median of their durations, split across steps by their median share of
-  it, minus what this batch has spent. None without any finished batch.
+  it, minus what this batch has spent. None without any finished batch; 0
+  once the batch has outrun the usual length of a whole batch.
   """
   durations: Dict[Any, float] = {}
   samples: Dict[Any, List[Dict[str, Any]]] = {}
@@ -250,12 +251,18 @@ def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float) -> Optiona
       shares.setdefault(name, []).append(spent.get(name, 0.0) / durations[uid])
 
   if not shares or step not in STEP_ORDER:
-    return int(max(total - elapsed, 0.05 * total))
+    return int(max(0.0, total - elapsed))
 
   share = {name: sorted(v)[len(v) // 2] for name, v in shares.items()}
   own = _step_starts(samples.get(batch_uid, []))
   in_step = elapsed - own.get(step, elapsed)
   current = share.get(step, 0.0) * total
-  left_here = max(current - in_step, 0.1 * current, 30.0)
+  if in_step > current:
+    # This step has run past its usual length, so its history no longer says
+    # when it ends. Count down to a whole batch's usual length instead, so the
+    # estimate keeps moving; a floor here used to freeze it for half an hour.
+    # 0 means past even that: overdue, with nothing honest left to estimate.
+    return int(max(0.0, total - elapsed))
+  left_here = max(current - in_step, 30.0)
   later = STEP_ORDER[STEP_ORDER.index(step) + 1:]
   return int(left_here + sum(share.get(name, 0.0) * total for name in later))

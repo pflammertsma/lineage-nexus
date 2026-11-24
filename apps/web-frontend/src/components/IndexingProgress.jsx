@@ -385,7 +385,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                 Search engine is indexing
                 {Number.isFinite(indexing.eta_seconds) && indexing.eta_seconds > 0
                   ? ` — about ${formatEstimate(indexing.eta_seconds)} left`
-                  : ''}
+                  : indexing.current_batch?.overdue ? ' — taking longer than usual' : ''}
               </span>
             </>
           ) : (
@@ -591,6 +591,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               <span className="text-secondary tabular-nums">
                 {batch.documents?.toLocaleString()} records · {formatDuration(batch.elapsed_seconds)}
                 {batch.eta_seconds != null && ` · about ${formatEstimate(batch.eta_seconds)} left`}
+                {batch.overdue && ' · longer than usual'}
                 {' · '}{(batch.virtual_progress_pct ?? batch.progress_percent ?? 0).toFixed(0)}%
               </span>
             </div>

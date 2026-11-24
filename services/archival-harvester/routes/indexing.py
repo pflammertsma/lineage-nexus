@@ -561,7 +561,11 @@ def admin_indexing():
     # A long batch is not a stall. "No progress" is only worth raising once
     # the batch has outrun what recent batches took.
     within_expected = bool(current["expected_seconds"]) and elapsed <= current["expected_seconds"]
-    if from_history is not None:
+    current["overdue"] = from_history == 0
+    if from_history == 0:
+      # Past the usual length of a whole batch: say so rather than guess.
+      eta_seconds = None
+    elif from_history is not None:
       eta_seconds = from_history
       virtual_pct = round(100.0 * elapsed / max(1.0, elapsed + from_history), 2)
     else:
