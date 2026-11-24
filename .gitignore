@@ -40,6 +40,7 @@ archived/dash-app/cache/
 # Written transiently by scripts/deploy.mjs
 .cloudrun-env.yaml
 .archival-env
+.meili-env
 
 # SSH keys and local SSH configs
 .ssh/

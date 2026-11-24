@@ -334,7 +334,19 @@ function deployMeili(config) {
 
   step(`Syncing deploy_meili.sh to ${target}:/opt/archival-harvester/`);
   run('scp', ['-i', config.ociKey, 'services/archival-harvester/deploy_meili.sh', `${target}:/opt/archival-harvester/deploy_meili.sh`]);
-  run('ssh', ['-i', config.ociKey, target, `bash /opt/archival-harvester/deploy_meili.sh '${config.meiliMasterKey}'`]);
+
+  // The key travels in a file, as the gateway's secrets do. It used to be an
+  // ssh argument, which `run` echoes into the deploy output and which shows in
+  // the host's process list. deploy_meili.sh shreds the file when it ends.
+  const localEnv = join(ROOT, '.meili-env');
+  writeFileSync(localEnv, `MEILI_MASTER_KEY=${config.meiliMasterKey}` + String.fromCharCode(10),
+    { encoding: 'utf8', mode: 0o600 });
+  try {
+    run('scp', ['-i', config.ociKey, localEnv, `${target}:/opt/archival-harvester/.meili.env`]);
+    run('ssh', ['-i', config.ociKey, target, 'bash /opt/archival-harvester/deploy_meili.sh']);
+  } finally {
+    rmSync(localEnv, { force: true });
+  }
 }
 
 const TARGETS = { api: deployApi, web: deployWeb, rules: deployRules, archival: deployArchival, harvester: deployHarvester, meili: deployMeili };

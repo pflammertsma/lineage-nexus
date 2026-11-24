@@ -2,14 +2,16 @@
 set -e
 
 # Deployment / configuration script for self-hosted Meilisearch instance on production host.
-MEILI_MASTER_KEY=${1:-""}
+#
+# The master key arrives in a file, never as an argument: an argument shows in
+# the host's process list and in the deploy's own output, and so did the
+# `-e MEILI_MASTER_KEY=...` this used to pass to docker run. deploy.mjs writes
+# the file; it is shredded however this script ends.
+ENV_FILE=/opt/archival-harvester/.meili.env
+trap 'shred -u "$ENV_FILE" 2>/dev/null || rm -f "$ENV_FILE"' EXIT
 
-if [ -z "$MEILI_MASTER_KEY" ] && [ -f /opt/archival-harvester/.env ]; then
-  MEILI_MASTER_KEY=$(grep -E '^MEILI_MASTER_KEY=' /opt/archival-harvester/.env | cut -d '=' -f2-)
-fi
-
-if [ -z "$MEILI_MASTER_KEY" ]; then
-  echo "✗ Error: MEILI_MASTER_KEY is required."
+if ! grep -qE '^MEILI_MASTER_KEY=.+' "$ENV_FILE" 2>/dev/null; then
+  echo "✗ Error: $ENV_FILE with MEILI_MASTER_KEY is required (deploy with pnpm deploy:meili)."
   exit 1
 fi
 
@@ -47,7 +49,7 @@ sudo docker run -d --name meilisearch \
   --log-opt max-size=50m --log-opt max-file=3 \
   --net=host \
   -v /opt/meili_data:/meili_data \
-  -e MEILI_MASTER_KEY="$MEILI_MASTER_KEY" \
+  --env-file "$ENV_FILE" \
   -e MEILI_ENV="production" \
   -e MEILI_LOG_LEVEL="INFO" \
   -e MEILI_MAX_INDEXING_MEMORY="3GiB" \
