@@ -167,6 +167,14 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
     indexing.harvest_queue?.worker_alive === false &&
     (upNext.length > 0 || Boolean(indexing.harvest_queue?.current));
   const harvesterLastSeen = indexing.harvest_queue?.worker_last_seen_seconds;
+  // The harvester pauses queued archives itself when the disk is nearly full,
+  // rather than let the search engine fail mid-batch.
+  // A harvester update waiting for the archive in progress (deploy_harvester.sh
+  // --when-idle). Queued archives start once it is applied.
+  const updatePending = Boolean(indexing.harvest_queue?.update_pending);
+  const heldForDisk = indexing.harvest_queue?.worker_held?.reason === 'low_disk'
+    ? indexing.harvest_queue.worker_held
+    : null;
 
   const stallLevel =
     busy && Number.isFinite(stalled) && stalled > 0
@@ -369,6 +377,14 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           </p>
         )}
         {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
+        {updatePending && (
+          <p className="text-xs text-secondary mt-2 flex items-center gap-1.5">
+            <Loader2 size={12} className="animate-spin shrink-0" />
+            {harvesting
+              ? 'A harvester update is waiting: it applies when this archive is done, before the next one starts.'
+              : 'A harvester update is being applied; queued archives start right after.'}
+          </p>
+        )}
       </div>
 
       {/* Problems stay visible: they are the one thing here that needs action */}
@@ -383,6 +399,20 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                 ? `Last seen ${formatDuration(harvesterLastSeen)} ago.`
                 : 'It has not reported in yet.'}
               {' '}Check the harvester container on the host.
+            </span>
+          </p>
+        </div>
+      )}
+
+      {heldForDisk && (
+        <div className="flex items-start gap-2.5 rounded-lg p-3 mt-4 border border-amber-500/40 text-amber-500">
+          <AlertTriangle size={16} className="shrink-0" />
+          <p className="text-xs">
+            Harvesting is paused: the disk is nearly full ({heldForDisk.free_gb} GB free, needs {heldForDisk.min_free_gb} GB).
+            {' '}
+            <span className="text-secondary">
+              Queued archives resume once there is room. Freeing it is the index rebuild in
+              {' '}<code className="text-[11px]">docs/runbooks/index-rebuild.md</code>.
             </span>
           </p>
         </div>

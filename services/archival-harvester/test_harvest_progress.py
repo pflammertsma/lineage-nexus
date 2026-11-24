@@ -95,8 +95,8 @@ check("concurrent enqueues all land", len(harvest_queue.read()["pending"]), 20)
 
 # --- the harvester ----------------------------------------------------------
 class Recorder(harvest_worker.Harvester):
-  def __init__(self, idle=True):
-    super().__init__(engine_idle=lambda: idle, sleep=lambda s: None)
+  def __init__(self, idle=True, free=100.0):
+    super().__init__(engine_idle=lambda: idle, sleep=lambda s: None, disk_free=lambda: free)
     self.ingested = []
   def ingest(self, code, delta):
     self.ingested.append((code, delta))
@@ -131,7 +131,7 @@ with open(os.path.join(fake, "ingest.py"), "w") as f:
   f.write("import time" + chr(10) + "print('streaming dar.bev', flush=True)" + chr(10) + "time.sleep(60)" + chr(10))
 harvest_worker.HERE = fake
 reset({"current": None, "pending": ["dar", "den"]})
-h = harvest_worker.Harvester(engine_idle=lambda: True, sleep=lambda s: None)
+h = harvest_worker.Harvester(engine_idle=lambda: True, sleep=lambda s: None, disk_free=lambda: 100.0)
 t = threading.Thread(target=h.run_once)
 began = time.time()
 t.start()
@@ -146,6 +146,78 @@ check("the interrupted archive stays current, to be ingested again",
 check("the rest of the queue is untouched", harvest_queue.read()["pending"], ["den"])
 with open(os.path.join(LOGS, "ingest.log"), encoding="utf-8") as f:
   check("the ingest wrote to the shared log", "streaming dar.bev" in f.read(), True)
+
+
+# --- a nearly full disk pauses harvesting ----------------------------------
+reset({"current": None, "pending": ["dar", "den"]})
+h = Recorder(free=15.0)
+check("below the minimum, nothing new starts", h.run_once(), False)
+check("nothing was ingested", h.ingested, [])
+check("the queue is untouched", harvest_queue.read()["pending"], ["dar", "den"])
+check("and the reason is reported", (h.held or {}).get("reason"), "low_disk")
+harvest_queue.write_heartbeat(time.time(), None, h.held)
+check("the heartbeat carries it to the gateway",
+      harvest.queue_snapshot()["worker"]["held"]["free_gb"], 15.0)
+h._free_gb = lambda: 60.0
+check("with room again it runs", h.run_once(), True)
+check("and the hold clears", h.held, None)
+
+reset({"current": "dar", "pending": [], "stage": "indexing"})
+h = Recorder(free=1.0)
+check("waiting on the engine is not held", h.run_once(), True)
+
+# A running ingest is stopped below the floor and stays queued.
+harvest_worker.DISK_POLL_SECONDS = 0.2
+reset({"current": None, "pending": ["dar", "den"]})
+space = {"gb": 30.0}
+h = harvest_worker.Harvester(engine_idle=lambda: True, sleep=lambda s: None, disk_free=lambda: space["gb"])
+t = threading.Thread(target=h.run_once)
+t.start()
+began = time.time()
+while h.process is None and time.time() - began < 10:
+  time.sleep(0.05)
+time.sleep(0.5)
+space["gb"] = 5.0
+t.join(15)
+check("the ingest stops when the disk runs low", t.is_alive(), False)
+check("the archive stays queued, to resume",
+      (harvest_queue.read()["current"], harvest_queue.read()["stage"]), ("dar", "ingesting"))
+check("the rest of the queue is untouched", harvest_queue.read()["pending"], ["den"])
+check("and the stop is reported as a hold", (h.held or {}).get("reason"), "low_disk")
+harvest_worker.HERE = HERE
+
+
+# --- an update waits for the archive in progress, then goes first ----------
+def drop_update():
+  path = os.path.join(LOGS, "pending_update.json")
+  if os.path.exists(path):
+    os.remove(path)
+
+reset({"current": "dar", "pending": ["den"], "stage": "ingesting"})
+harvest_queue.request_update("u1", "archival-harvester:pending")
+harvest_queue.write_heartbeat(time.time(), "dar", None)
+check("not ready while an archive is in progress", harvest_queue.update_ready(), False)
+h = Recorder()
+check("the archive in progress still finishes", (h.run_once(), h.ingested), (True, [("dar", True)]))
+check("then nothing new starts", h.run_once(), False)
+check("den waits in the queue", harvest_queue.read()["pending"], ["den"])
+check("and the harvester says why", h.held, {"reason": "update_pending"})
+harvest_queue.write_heartbeat(time.time(), None, h.held)
+check("which tells the waiter it may swap now", harvest_queue.update_ready(), True)
+check("the gateway shows the pending update",
+      harvest.queue_snapshot()["update_pending"] is not None, True)
+
+check("a waiter that stopped refreshing is ignored",
+      harvest_queue.pending_update(time.time() + harvest_queue.UPDATE_STALE_SECONDS + 1), None)
+check("a newer request replaces this one", harvest_queue.touch_update("u0"), False)
+harvest_queue.clear_update("u1")
+check("once applied, the queue moves on", h.run_once(), True)
+check("with den", h.ingested[-1], ("den", True))
+drop_update()
+
+reset({"current": None, "pending": []})
+harvest_queue.write_heartbeat(time.time(), None, None)
+check("an idle harvester can be swapped at once", harvest_queue.update_ready(), True)
 
 
 # --- the gateway reports from the shared queue ------------------------------

@@ -264,7 +264,9 @@ function shipArchivalService(config, label, remoteCommand) {
   // on the server, in the middle of a deploy. Normalising here is cheaper than
   // quoting a `sed` through ssh.
   step('Normalising shell script line endings');
-  for (const name of readdirSync(join(ROOT, 'services/archival-harvester'))) {
+  // Recursive: the runbook scripts live in ops/ below the service root.
+  for (const entry of readdirSync(join(ROOT, 'services/archival-harvester'), { recursive: true })) {
+    const name = String(entry);
     if (!name.endsWith('.sh')) continue;
     const file = join(ROOT, 'services/archival-harvester', name);
     const original = readFileSync(file);
@@ -316,11 +318,12 @@ function deployArchival(config) {
 
 // The harvester, which runs queued archive harvests (ingest.py, and the
 // config it reads). Restarting it starts the archive in progress over, so the
-// host script refuses while anything is harvesting or queued; --force accepts
-// that: `pnpm deploy:harvester -- --force`.
+// host script refuses while anything is harvesting or queued, unless asked:
+//   pnpm deploy:harvester -- --when-idle   apply between archives, no restart
+//   pnpm deploy:harvester -- --force       apply now, restarting the archive
 function deployHarvester(config) {
-  const force = process.argv.includes('--force') ? ' --force' : '';
-  shipArchivalService(config, 'harvester', `bash /opt/archival-harvester/deploy_harvester.sh${force}`);
+  const flag = ['--when-idle', '--force'].find((f) => process.argv.includes(f));
+  shipArchivalService(config, 'harvester', `bash /opt/archival-harvester/deploy_harvester.sh${flag ? ' ' + flag : ''}`);
 }
 
 function deployMeili(config) {

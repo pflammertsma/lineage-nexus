@@ -216,12 +216,15 @@ def finish(code: str) -> None:
   mutate(change)
 
 
-def write_heartbeat(started: float, current: Optional[str]) -> None:
+def write_heartbeat(started: float, current: Optional[str], held: Optional[dict] = None) -> None:
   _write_file("worker.json", {
     "pid": os.getpid(),
     "started": started,
     "heartbeat": time.time(),
     "current": current,
+    # Why the harvester is not starting queued work, e.g. low disk. None when
+    # it is free to run.
+    "held": held,
   })
 
 
@@ -231,6 +234,70 @@ def worker_status(now: Optional[float] = None) -> Dict[str, Any]:
   now = time.time() if now is None else now
   beat = data.get("heartbeat") if isinstance(data, dict) else None
   if not isinstance(beat, (int, float)):
-    return {"alive": False, "last_seen_seconds": None}
+    return {"alive": False, "last_seen_seconds": None, "held": None}
   age = max(0, int(now - beat))
-  return {"alive": age < WORKER_STALE_SECONDS, "last_seen_seconds": age}
+  alive = age < WORKER_STALE_SECONDS
+  return {"alive": alive, "last_seen_seconds": age, "held": data.get("held") if alive else None}
+
+
+# --- updates that wait for the current archive -----------------------------
+#
+# `deploy_harvester.sh --when-idle` builds the new harvester at once, writes
+# pending_update.json and leaves a small waiter process on the host. The
+# harvester sees the file and starts no new archive; the one in progress
+# finishes, the waiter swaps containers, and the new harvester carries on with
+# the queue. The waiter refreshes `waiter_heartbeat`; a stale file (the waiter
+# died, or the host rebooted) is ignored, so the harvester can never be left
+# paused for nothing.
+UPDATE_STALE_SECONDS = 120
+
+
+def request_update(request_id: str, image: str) -> None:
+  now = time.time()
+  _write_file("pending_update.json", {
+    "id": request_id, "image": image, "requested_at": now, "waiter_heartbeat": now,
+  })
+
+
+def touch_update(request_id: str) -> bool:
+  """Refreshes the waiter's heartbeat. False when another request replaced this one."""
+  data = _read_file("pending_update.json")
+  if not isinstance(data, dict) or data.get("id") != request_id:
+    return False
+  data["waiter_heartbeat"] = time.time()
+  _write_file("pending_update.json", data)
+  return True
+
+
+def clear_update(request_id: str) -> None:
+  data = _read_file("pending_update.json")
+  if isinstance(data, dict) and data.get("id") == request_id:
+    try:
+      os.remove(_path("pending_update.json"))
+    except OSError:
+      pass
+
+
+def pending_update(now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+  """The waiting update, if its waiter is still alive to apply it."""
+  data = _read_file("pending_update.json")
+  now = time.time() if now is None else now
+  if not isinstance(data, dict) or not isinstance(data.get("waiter_heartbeat"), (int, float)):
+    return None
+  if now - data["waiter_heartbeat"] > UPDATE_STALE_SECONDS:
+    return None
+  return data
+
+
+def update_ready(now: Optional[float] = None) -> bool:
+  """
+  Whether the waiter may replace the harvester now: no archive in progress,
+  and either nothing queued, the harvester holding the queue for this update,
+  or no harvester running at all.
+  """
+  state = read()
+  if state["current"]:
+    return False
+  worker = worker_status(now)
+  held = (worker.get("held") or {}).get("reason")
+  return not state["pending"] or not worker["alive"] or held == "update_pending"

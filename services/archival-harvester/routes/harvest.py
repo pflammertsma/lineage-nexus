@@ -78,6 +78,8 @@ def queue_snapshot() -> Dict[str, Any]:
   """The queue, and whether a harvester is there to work through it."""
   state = harvest_queue.read()
   state["worker"] = harvest_queue.worker_status()
+  update = harvest_queue.pending_update()
+  state["update_pending"] = {"requested_at": update["requested_at"]} if update else None
   return state
 
 

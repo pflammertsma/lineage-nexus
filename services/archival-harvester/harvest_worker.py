@@ -21,6 +21,7 @@ ingesting, or straight to waiting if only indexing remained.
 """
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -42,10 +43,27 @@ IDLE_POLL_SECONDS = 5
 ENGINE_WAIT_TIMEOUT_SECONDS = 7200
 ENGINE_POLL_SECONDS = 3
 
+# Free space on the disk the index lives on (the /ingest-logs volume is on the
+# same filesystem as /opt/meili_data). A full disk fails the engine mid-batch
+# and takes logs and heartbeats with it, so the harvester stops short of it:
+# below MIN_FREE_GB it starts nothing new; below STOP_FREE_GB it ends the
+# ingest in progress, which stays queued and resumes once there is room.
+# That is the cue for the index rebuild in docs/runbooks/index-rebuild.md.
+MIN_FREE_GB = float(os.environ.get("HARVEST_MIN_FREE_GB", "20"))
+STOP_FREE_GB = float(os.environ.get("HARVEST_STOP_FREE_GB", "8"))
+DISK_POLL_SECONDS = 30
+RUNBOOK = "docs/runbooks/index-rebuild.md"
+
+
+def free_gb() -> float:
+  return shutil.disk_usage(harvest_queue.log_dir()).free / 1e9
+
 
 class Harvester:
-  def __init__(self, engine_idle=None, sleep=time.sleep):
+  def __init__(self, engine_idle=None, sleep=time.sleep, disk_free=None):
     self.started = time.time()
+    self.held: Optional[dict] = None
+    self._free_gb = disk_free or free_gb
     self.current: Optional[str] = None
     self.process: Optional[subprocess.Popen] = None
     self.stopping = threading.Event()
@@ -67,7 +85,7 @@ class Harvester:
   def heartbeat_forever(self):
     while not self.stopping.is_set():
       try:
-        harvest_queue.write_heartbeat(self.started, self.current)
+        harvest_queue.write_heartbeat(self.started, self.current, self.held)
       except OSError as exc:
         logger.warning("could not write heartbeat: %s", exc)
       self.stopping.wait(harvest_queue.HEARTBEAT_SECONDS)
@@ -81,8 +99,36 @@ class Harvester:
 
   # --- one queue entry ------------------------------------------------------
 
+  def _hold_for_disk(self, floor: float) -> bool:
+    """True, and reported in the heartbeat, when free space is below floor."""
+    free = self._free_gb()
+    if free >= floor:
+      if self.held:
+        logger.info("%.1f GB free again; harvesting resumes", free)
+      self.held = None
+      return False
+    if not self.held:
+      logger.warning("only %.1f GB free (minimum %.0f GB); harvesting paused. See %s",
+                     free, MIN_FREE_GB, RUNBOOK)
+    self.held = {"reason": "low_disk", "free_gb": round(free, 1), "min_free_gb": MIN_FREE_GB}
+    return True
+
   def run_once(self) -> bool:
-    """Runs the next queue entry to completion. False when the queue is empty."""
+    """Runs the next queue entry to completion. False when there is nothing it can run."""
+    state = harvest_queue.read()
+    ingest_next = (state["current"] and state["stage"] == "ingesting") or (
+      not state["current"] and state["pending"])
+    # An update waits for the archive in progress, then goes before the next.
+    if not state["current"] and state["pending"] and harvest_queue.pending_update():
+      if (self.held or {}).get("reason") != "update_pending":
+        logger.info("an update is waiting; starting nothing new until it is applied")
+      self.held = {"reason": "update_pending"}
+      return False
+    # Waiting on the engine writes nothing of ours, so only an ingest is held.
+    if ingest_next and self._hold_for_disk(MIN_FREE_GB):
+      return False
+    if not ingest_next:
+      self.held = None  # nothing waiting is held back
     entry = harvest_queue.claim_next()
     if not entry:
       return False
@@ -92,7 +138,7 @@ class Harvester:
     if entry["stage"] == "ingesting":
       logger.info("harvesting %s (%s)", code, "delta" if entry["delta"] else "full")
       self.ingest(code, entry["delta"])
-      if self.stopping.is_set():
+      if self.stopping.is_set() or self.held:
         return True  # leave it as current, still ingesting
       harvest_queue.mark_indexing(code)
     else:
@@ -121,13 +167,21 @@ class Harvester:
         self.process = subprocess.Popen(cmd, stdout=log_file, stderr=subprocess.STDOUT, cwd=HERE)
         if self.stopping.is_set():  # a stop that arrived while starting
           self.process.terminate()
-        code_ = self.process.wait()
+        while True:
+          try:
+            code_ = self.process.wait(timeout=DISK_POLL_SECONDS)
+            break
+          except subprocess.TimeoutExpired:
+            if self._hold_for_disk(STOP_FREE_GB):
+              logger.warning("stopping the ingest of %s to keep the disk from filling; "
+                             "it stays queued", code)
+              self.process.terminate()
     except Exception:
       logger.exception("ingest of %s could not run", code)
       return None
     finally:
       self.process = None
-    if code_ != 0 and not self.stopping.is_set():
+    if code_ != 0 and not self.stopping.is_set() and not self.held:
       # Moves on, as the in-gateway worker did: one broken export must not
       # hold up the whole queue. The log and the engine's failed tasks show it.
       logger.error("ingest of %s exited with %s", code, code_)

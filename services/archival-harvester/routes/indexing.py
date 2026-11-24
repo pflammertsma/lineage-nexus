@@ -679,6 +679,11 @@ def admin_indexing():
       # nowhere without it, and nothing else would say so.
       "worker_alive": harvest_queue_state["worker"]["alive"],
       "worker_last_seen_seconds": harvest_queue_state["worker"]["last_seen_seconds"],
+      # Set when the harvester is pausing queued work on purpose, e.g.
+      # {"reason": "low_disk", "free_gb": 17.2, "min_free_gb": 20}.
+      "worker_held": harvest_queue_state["worker"].get("held"),
+      # A harvester update waiting for the archive in progress to finish.
+      "update_pending": harvest_queue_state.get("update_pending"),
     },
     "current_batch": current,
     "current_ingest": ingest_status,

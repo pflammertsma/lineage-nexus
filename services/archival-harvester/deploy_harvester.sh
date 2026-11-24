@@ -3,58 +3,47 @@
 # harvests (harvest_worker.py), apart from the gateway so that gateway deploys
 # never interrupt one.
 #
-# Restarting it ends the ingest in progress, and that archive starts again
-# from its first file. So this refuses while anything is being harvested or
-# waiting in the queue, unless run with --force.
+# Restarting it mid-archive ends the ingest, and that archive starts again
+# from its first file. So:
 #
-#   bash deploy_harvester.sh [--force]
+#   bash deploy_harvester.sh               replace now if idle; refuse if busy
+#   bash deploy_harvester.sh --when-idle   replace as soon as the archive in
+#                                          progress is done (or now, if idle)
+#   bash deploy_harvester.sh --force       replace now, restarting that archive
+#
+# --when-idle builds and checks the new image immediately, then leaves a waiter
+# process on the host (logging to /opt/ingest-logs/harvester_update.log). The
+# harvester starts no new archive while the waiter is alive; when the current
+# one has finished, the waiter swaps containers and the new harvester carries
+# on with the queue. A newer --when-idle request replaces an older one.
 set -e
 
-cd /opt/archival-harvester
+# Overridable only so the tests can run this against a scratch directory.
+ROOT=${HARVESTER_ROOT:-/opt/archival-harvester}
+LOGS=${HARVESTER_LOGS:-/opt/ingest-logs}
+STATE=${HARVESTER_STATE:-/opt/archival-state}
+SECRETS=${HARVESTER_SECRETS:-/run/lineage-harvester}   # tmpfs: gone on reboot, as is the waiter
+POLL=${HARVESTER_WAITER_POLL:-15}
+ENV_FILE=$ROOT/.env
+cd "$ROOT"
+MODE=now
+case "${1:-}" in
+  "") ;;
+  --force) MODE=force ;;
+  --when-idle) MODE=when-idle ;;
+  --apply-pending) MODE=apply; REQUEST_ID="${2:?request id}" ;;
+  *) echo "usage: deploy_harvester.sh [--when-idle | --force]"; exit 2 ;;
+esac
 
-FORCE=0
-[ "${1:-}" = "--force" ] && FORCE=1
-
-cleanup_env() { shred -u /opt/archival-harvester/.env 2>/dev/null || rm -f /opt/archival-harvester/.env; }
-# The secrets never outlive the script, whichever way it ends.
-trap cleanup_env EXIT
-
-if [ ! -f /opt/archival-harvester/.env ]; then
-  echo "✗ Mandatory environment file /opt/archival-harvester/.env is missing! Aborting deploy."
-  exit 1
-fi
-
-sudo mkdir -p /opt/archival-state /opt/ingest-logs
-
-echo "▸ Building harvester candidate image..."
-sudo docker build -t archival-harvester:candidate .
-sudo docker run --rm archival-harvester:candidate python -m py_compile harvest_worker.py ingest.py
-
-# Reads the shared queue with the image's own Python; the host need not have one.
-queue_python() {
-  sudo docker run --rm -e INGEST_LOG_DIR=/ingest-logs -v /opt/ingest-logs:/ingest-logs \
-    archival-harvester:candidate python -c "$1"
+# Reads and writes the shared queue state with the host's Python, from the
+# synced source (harvest_queue.py is standard library only).
+queue_py() {
+  sudo env INGEST_LOG_DIR="$LOGS" PYTHONDONTWRITEBYTECODE=1 \
+    python3 -c "import sys; sys.path.insert(0, '$ROOT'); import harvest_queue as q; $1"
 }
 
-BUSY=$(queue_python 'import harvest_queue as q; s = q.read(); print("%s|%s" % (s["current"] or "", ",".join(s["pending"])))')
-CURRENT="${BUSY%%|*}"
-PENDING="${BUSY#*|}"
-if [ -n "$CURRENT$PENDING" ] && [ $FORCE -eq 0 ]; then
-  echo "✗ The harvester is busy (harvesting: ${CURRENT:-nothing}; queued: ${PENDING:-nothing})."
-  echo "  Restarting it now would start ${CURRENT:-the next archive} again from its first file."
-  echo "  Deploy when the queue is empty, or run with --force to accept that."
-  exit 1
-fi
-
-if sudo docker image inspect archival-harvester:latest >/dev/null 2>&1; then
-  sudo docker tag archival-harvester:latest archival-harvester:previous
-  HAVE_ROLLBACK=1
-else
-  HAVE_ROLLBACK=0
-fi
-
 start_harvester() {
-  local image="$1"
+  local image="$1" env_file="$2"
   # SIGTERM first: the harvester ends its ingest and leaves the archive queued
   # as current, so the new container picks it up rather than dropping it.
   sudo docker stop -t 30 harvester 2>/dev/null || true
@@ -63,12 +52,12 @@ start_harvester() {
   # for the new one's.
   STARTED=$(date +%s)
   sudo docker run -d --name harvester \
-    --env-file /opt/archival-harvester/.env \
+    --env-file "$env_file" \
     --restart always \
     --log-opt max-size=20m --log-opt max-file=3 \
     --net=host \
-    -v /opt/archival-state:/state \
-    -v /opt/ingest-logs:/ingest-logs \
+    -v "$STATE":/state \
+    -v "$LOGS":/ingest-logs \
     "$image" python harvest_worker.py
 }
 
@@ -76,7 +65,7 @@ start_harvester() {
 heartbeat_after() {
   local since="$1"
   for i in $(seq 1 30); do
-    if queue_python "import json,sys; d=json.load(open('/ingest-logs/worker.json')); sys.exit(0 if d.get('heartbeat',0) > $since else 1)" 2>/dev/null; then
+    if sudo python3 -c "import json,sys; d=json.load(open('$LOGS/worker.json')); sys.exit(0 if d.get('heartbeat',0) > $since else 1)" 2>/dev/null; then
       return 0
     fi
     sleep 1
@@ -84,23 +73,118 @@ heartbeat_after() {
   return 1
 }
 
-sudo docker tag archival-harvester:candidate archival-harvester:latest
-echo "▸ Replacing the harvester container..."
-start_harvester archival-harvester:latest
+# Replaces the running harvester with $1, rolling back if it does not report in.
+swap_to() {
+  local image="$1" env_file="$2"
+  if sudo docker image inspect archival-harvester:latest >/dev/null 2>&1; then
+    sudo docker tag archival-harvester:latest archival-harvester:previous
+    local rollback=1
+  else
+    local rollback=0
+  fi
+  sudo docker tag "$image" archival-harvester:latest
+  echo "▸ Replacing the harvester container..."
+  start_harvester archival-harvester:latest "$env_file"
+  if heartbeat_after "$STARTED"; then
+    echo "✓ Harvester running."
+    sudo docker logs harvester --tail 5 || true
+    return 0
+  fi
+  echo "❌ The new harvester did not report in."
+  sudo docker logs harvester --tail 50 || true
+  if [ $rollback -eq 1 ]; then
+    echo "▸ Rolling back to the previous harvester image..."
+    sudo docker tag archival-harvester:previous archival-harvester:latest
+    start_harvester archival-harvester:previous "$env_file"
+    heartbeat_after "$STARTED" && echo "✓ Rolled back; the previous harvester is running." \
+      || echo "⚠ The previous harvester did not report in either. Queued archives will not run."
+  fi
+  return 1
+}
 
-if heartbeat_after "$STARTED"; then
-  echo "✓ Harvester running."
-  sudo docker logs harvester --tail 5 || true
-  exit 0
+# --- the waiter: applies a pending update once the current archive is done ---
+if [ "$MODE" = apply ]; then
+  exec >>"$LOGS/harvester_update.log" 2>&1
+  REQ_ENV="$SECRETS/$REQUEST_ID.env"
+  trap 'shred -u "$REQ_ENV" 2>/dev/null || rm -f "$REQ_ENV"; rm -f "$SECRETS/waiter-$REQUEST_ID.sh"' EXIT
+  echo "$(date -Is) waiting to apply harvester update $REQUEST_ID"
+  # Two weeks is longer than any archive has taken; past that, give up rather
+  # than hold the queue for an update nobody is watching.
+  DEADLINE=$(( $(date +%s) + 14 * 86400 ))
+  while true; do
+    if ! queue_py "sys.exit(0 if q.touch_update('$REQUEST_ID') else 1)"; then
+      echo "$(date -Is) replaced by a newer update request; exiting"
+      exit 0
+    fi
+    if queue_py "sys.exit(0 if q.update_ready() else 1)"; then
+      echo "$(date -Is) the harvester is between archives; updating"
+      if swap_to archival-harvester:pending "$REQ_ENV"; then
+        queue_py "q.clear_update('$REQUEST_ID')"
+        echo "$(date -Is) update $REQUEST_ID applied"
+        exit 0
+      fi
+      queue_py "q.clear_update('$REQUEST_ID')"
+      echo "$(date -Is) update $REQUEST_ID failed; see above"
+      exit 1
+    fi
+    if [ "$(date +%s)" -gt "$DEADLINE" ]; then
+      queue_py "q.clear_update('$REQUEST_ID')"
+      echo "$(date -Is) gave up after two weeks; the harvester was never idle"
+      exit 1
+    fi
+    sleep "$POLL"
+  done
 fi
 
-echo "❌ The new harvester did not report in."
-sudo docker logs harvester --tail 50 || true
-if [ $HAVE_ROLLBACK -eq 1 ]; then
-  echo "▸ Rolling back to the previous harvester image..."
-  sudo docker tag archival-harvester:previous archival-harvester:latest
-  start_harvester archival-harvester:previous
-  heartbeat_after "$STARTED" && echo "✓ Rolled back; the previous harvester is running." \
-    || echo "⚠ The previous harvester did not report in either. Queued archives will not run."
+# --- a deploy from the workstation ---------------------------------------------
+cleanup_env() { shred -u "$ENV_FILE" 2>/dev/null || rm -f "$ENV_FILE"; }
+# The secrets never outlive the script, whichever way it ends.
+trap cleanup_env EXIT
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "✗ Mandatory environment file $ENV_FILE is missing! Aborting deploy."
+  exit 1
 fi
-exit 1
+
+sudo mkdir -p "$STATE" "$LOGS"
+
+echo "▸ Building harvester candidate image..."
+sudo docker build -t archival-harvester:candidate .
+sudo docker run --rm archival-harvester:candidate python -m py_compile harvest_worker.py ingest.py
+
+BUSY=$(queue_py 's = q.read(); print("%s|%s" % (s["current"] or "", ",".join(s["pending"])))')
+CURRENT="${BUSY%%|*}"
+PENDING="${BUSY#*|}"
+
+if [ -z "$CURRENT$PENDING" ] || [ "$MODE" = force ]; then
+  swap_to archival-harvester:candidate "$ENV_FILE"
+  exit $?
+fi
+
+if [ "$MODE" != when-idle ]; then
+  echo "✗ The harvester is busy (harvesting: ${CURRENT:-nothing}; queued: ${PENDING:-nothing})."
+  echo "  Restarting it now would start ${CURRENT:-the next archive} again from its first file."
+  echo "  Run with --when-idle to update as soon as it is done, or --force to accept the restart."
+  exit 1
+fi
+
+# Busy, and asked to wait: hand the built image and a copy of the secrets to a
+# waiter. The secrets go to tmpfs, root only. The waiter runs from its own copy
+# of this script, because bash reads a script as it runs and a later deploy
+# would overwrite this one under it.
+REQUEST_ID="$(date +%Y%m%d%H%M%S)-$$"
+sudo docker tag archival-harvester:candidate archival-harvester:pending
+sudo mkdir -p "$SECRETS"
+sudo chmod 700 "$SECRETS"
+sudo install -m 600 "$ENV_FILE" "$SECRETS/$REQUEST_ID.env"
+sudo install -m 700 "$ROOT/deploy_harvester.sh" "$SECRETS/waiter-$REQUEST_ID.sh"
+queue_py "q.request_update('$REQUEST_ID', 'archival-harvester:pending')"
+# setsid -f: the waiter leaves this session at once, so neither the end of
+# the ssh connection nor sudo relaying its hangup can stop it.
+sudo env HARVESTER_ROOT="$ROOT" HARVESTER_LOGS="$LOGS" HARVESTER_SECRETS="$SECRETS"   HARVESTER_WAITER_POLL="$POLL"   setsid -f bash "$SECRETS/waiter-$REQUEST_ID.sh" --apply-pending "$REQUEST_ID" \
+  < /dev/null > /dev/null 2>&1
+
+echo "✓ Update $REQUEST_ID is waiting for ${CURRENT:-the queue} to finish."
+echo "  The harvester starts no new archive meanwhile; the update applies between archives."
+echo "  Follow it in $LOGS/harvester_update.log or the admin panel."
+exit 0
