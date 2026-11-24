@@ -25,7 +25,7 @@ TELEMETRY_SCHEMA_VERSION = 3
 from metrics import _get_disk_io_rates, _metrics, _metrics_30d, _metrics_daily
 from telemetry import batch_telemetry, save_batch_telemetry, _meili_get, _elapsed_since, synthesize_past_batch_samples
 from eta_engine import calculate_virtual_progress, compute_phase_weighted_eta
-from eta_engine import EtaEngine, history_eta
+from eta_engine import EtaEngine, history_eta, history_expected_seconds
 
 router = APIRouter()
 global_eta_engine = EtaEngine()
@@ -543,6 +543,7 @@ def admin_indexing():
   eta_seconds = None
   naive_eta_seconds = None
 
+  within_expected = False
   if current:
     b_uid = current.get("uid") or 0
     raw_pct = current.get("percentage") or 0.0
@@ -556,6 +557,10 @@ def admin_indexing():
     steps_now = current.get("steps") or []
     step_now = steps_now[-1].get("step") if steps_now else None
     from_history = history_eta(batch_telemetry, b_uid, step_now, elapsed) if elapsed else None
+    current["expected_seconds"] = history_expected_seconds(batch_telemetry, b_uid)
+    # A long batch is not a stall. "No progress" is only worth raising once
+    # the batch has outrun what recent batches took.
+    within_expected = bool(current["expected_seconds"]) and elapsed <= current["expected_seconds"]
     if from_history is not None:
       eta_seconds = from_history
       virtual_pct = round(100.0 * elapsed / max(1.0, elapsed + from_history), 2)
@@ -716,7 +721,7 @@ def admin_indexing():
     "current_ingest": ingest_status,
     "recent_batches": recent,
     "documents_per_second": round(rate, 1) if (rate is not None and is_actually_busy) else None,
-    "stalled_seconds": _seconds_since_progress() if is_actually_busy else None,
+    "stalled_seconds": _seconds_since_progress() if is_actually_busy and not within_expected else None,
     "pending_documents": pending_documents,
     "eta_seconds": eta_seconds if is_actually_busy else None,
     "naive_eta_seconds": naive_eta_seconds if is_actually_busy else None,

@@ -192,6 +192,21 @@ def _step_starts(samples: List[Dict[str, Any]]) -> Dict[str, float]:
   return starts
 
 
+def history_expected_seconds(telemetry, batch_uid: Any) -> Optional[float]:
+  """How long a batch is expected to take: the median of the last finished ones."""
+  durations = {}
+  for row in telemetry:
+    if row.get("event") == "complete":
+      seconds = _iso_seconds(row.get("duration"))
+      if seconds and seconds > 30:
+        durations[row.get("batch_uid")] = seconds
+  try:
+    prior = sorted(u for u in durations if u < batch_uid)[-HISTORY_BATCHES:]
+  except TypeError:
+    return None
+  return sorted(durations[u] for u in prior)[len(prior) // 2] if prior else None
+
+
 def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float) -> Optional[int]:
   """
   Seconds left in the batch being processed, from recent finished batches:

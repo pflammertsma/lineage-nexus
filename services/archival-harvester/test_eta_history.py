@@ -4,7 +4,7 @@ import os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from eta_engine import history_eta
+from eta_engine import history_eta, history_expected_seconds
 
 fails = []
 def check(label, got, want):
@@ -46,6 +46,9 @@ check("recent batches outweigh older ones", history_eta(history + slow, 13, "doc
 
 check("settings-only batches (seconds long) are ignored",
       history_eta(history + [{"event": "complete", "batch_uid": 3.5, "duration": "PT0.2S"}], 4, "document", 0), 60 * 60)
+
+check("a batch is expected to take the median of the last 3", history_expected_seconds(history, 4), 60 * 60)
+check("with no history, nothing is expected", history_expected_seconds([], 4), None)
 
 if fails:
     print("\nFAILURES:")
