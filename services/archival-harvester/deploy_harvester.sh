@@ -65,6 +65,7 @@ start_harvester() {
   sudo docker run -d --name harvester \
     --env-file /opt/archival-harvester/.env \
     --restart always \
+    --log-opt max-size=20m --log-opt max-file=3 \
     --net=host \
     -v /opt/archival-state:/state \
     -v /opt/ingest-logs:/ingest-logs \

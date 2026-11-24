@@ -94,7 +94,7 @@ start_production() {
   local image="$1"
   sudo docker stop -t 5 gateway 2>/dev/null || true
   sudo docker rm gateway 2>/dev/null || true
-  sudo docker run -d --name gateway     --env-file /opt/archival-harvester/.env     --restart always     --net=host     -v /opt/archival-state:/state     -v /opt/ingest-logs:/ingest-logs     "$image"
+  sudo docker run -d --name gateway     --env-file /opt/archival-harvester/.env     --restart always     --log-opt max-size=20m --log-opt max-file=3     --net=host     -v /opt/archival-state:/state     -v /opt/ingest-logs:/ingest-logs     "$image"
 }
 
 sudo docker stop -t 5 gateway-candidate 2>/dev/null || true

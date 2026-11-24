@@ -13,7 +13,7 @@ if [ -z "$MEILI_MASTER_KEY" ]; then
   exit 1
 fi
 
-echo "▸ Deploying / updating Meilisearch container (3GiB indexing RAM, DEBUG logs)..."
+echo "▸ Deploying / updating Meilisearch container (3GiB indexing RAM, capped logs)..."
 
 sudo mkdir -p /opt/meili_data
 
@@ -39,13 +39,17 @@ sudo docker rm meilisearch 2>/dev/null || true
 # buffer does. A smaller buffer does mean more spill-and-merge passes during
 # the initial extraction phase; if that phase becomes the bottleneck instead,
 # this is the number to raise back up.
+# Logs: INFO, capped at 3 x 50 MB. Docker keeps container logs without limit by
+# default, and this one had reached 1.8 GB. DEBUG adds a line per internal step
+# of every batch; the admin panel's telemetry already records what it showed.
 sudo docker run -d --name meilisearch \
   --restart always \
+  --log-opt max-size=50m --log-opt max-file=3 \
   --net=host \
   -v /opt/meili_data:/meili_data \
   -e MEILI_MASTER_KEY="$MEILI_MASTER_KEY" \
   -e MEILI_ENV="production" \
-  -e MEILI_LOG_LEVEL="DEBUG" \
+  -e MEILI_LOG_LEVEL="INFO" \
   -e MEILI_MAX_INDEXING_MEMORY="3GiB" \
   -e MEILI_HTTP_ADDR="127.0.0.1:7700" \
   -e MEILI_SERVER_PROVIDER="docker" \
