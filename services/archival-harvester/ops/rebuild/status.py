@@ -26,7 +26,13 @@ def main():
     if not copy_state:
         print("Copy: not started (copy.sh)")
     elif copy_state.get("done"):
-        print("Copy: complete, %d documents. Next: verify.sh" % copy_state["total"])
+        compacted = c.load("compacted.json")
+        print("Copy: complete, %d documents. Next: %s" % (
+            copy_state["total"], "verify.sh" if compacted else "compact.sh, then verify.sh"))
+        if compacted and compacted.get("skipped"):
+            print("Compaction: skipped, not enough room on the temporary disk")
+        elif compacted:
+            print("Compaction: done, %.1f GB -> %.1f GB" % (compacted["before"] / 1e9, compacted["after"] / 1e9))
     else:
         pct = 100.0 * copy_state["offset"] / max(1, copy_state["total"])
         age = now - copy_state.get("updated", now)

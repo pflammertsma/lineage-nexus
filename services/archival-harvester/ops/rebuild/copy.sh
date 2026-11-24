@@ -27,3 +27,4 @@ sudo docker run -d --name rebuild-copy \
 sleep 5
 sudo docker logs rebuild-copy 2>&1 | tail -3
 say "Copy running. Progress: bash $HERE/ops/rebuild/status.sh   Log: sudo docker logs -f rebuild-copy"
+say "When it is complete: bash $HERE/ops/rebuild/compact.sh"

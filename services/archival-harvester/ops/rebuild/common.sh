@@ -12,9 +12,13 @@ PORT=7701
 LIVE_DATA=/opt/meili_data
 LOGS=/opt/ingest-logs
 SECRETS=/run/lineage-rebuild     # tmpfs, root only
-MEILI_IMAGE=getmeili/meilisearch:v1.12
 TOOL_IMAGE=archival-harvester:latest
 HERE=/opt/archival-harvester
+# The engine version and container options, shared with deploy_meili.sh. The
+# rebuild engine runs the target version, so the rebuild is also the upgrade:
+# production is on whatever version wrote its index until swap.sh.
+source "$HERE/meili_engine.sh"
+MEILI_IMAGE=$MEILI_TARGET_IMAGE
 
 say() { echo "▸ $*"; }
 die() { echo "✗ $*" >&2; exit 1; }
@@ -22,15 +26,21 @@ die() { echo "✗ $*" >&2; exit 1; }
 # The master key, copied from the production engine's container into a
 # root-only tmpfs file. It is passed to containers with --env-file and never
 # appears on a command line.
+#
+# tmpfs is emptied by a reboot, and swap.sh replaces the production container,
+# so the key is looked for in every container that carries it: production, the
+# one swap.sh set aside, and the rebuild engine.
 key_file() {
   sudo mkdir -p "$SECRETS"
   sudo chmod 700 "$SECRETS"
-  if ! sudo test -s "$SECRETS/meili.env"; then
-    sudo docker inspect meilisearch --format '{{range .Config.Env}}{{println .}}{{end}}' \
-      | grep '^MEILI_MASTER_KEY=' | sudo tee "$SECRETS/meili.env" > /dev/null
+  local c
+  for c in meilisearch meilisearch-old meili-rebuild; do
+    sudo test -s "$SECRETS/meili.env" && break
+    sudo docker inspect "$c" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null \
+      | grep '^MEILI_MASTER_KEY=' | sudo tee "$SECRETS/meili.env" > /dev/null || true
     sudo chmod 600 "$SECRETS/meili.env"
-  fi
-  sudo test -s "$SECRETS/meili.env" || die "could not read the master key from the meilisearch container"
+  done
+  sudo test -s "$SECRETS/meili.env" || die "could not read the master key from a Meilisearch container"
   echo "$SECRETS/meili.env"
 }
 

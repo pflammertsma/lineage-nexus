@@ -11,6 +11,11 @@ record. It does not fit the full corpus of about 51.6 million records. Trimmed s
 measured in `TODO.md` A2i) make it about 20% smaller. At that size the full corpus fits the
 free 200 GB disk.
 
+The rebuild is also the engine upgrade, from Meilisearch v1.12 to v1.58. On a sample both
+versions returned the same search results and the same index size (`TODO.md` A2j). v1.58 adds
+compaction, which makes the fresh index about a tenth smaller, and it reports per-step timings
+and per-database sizes that v1.12 cannot.
+
 Applying the settings in place would grow the index file to old plus new before it frees anything.
 There is not enough room for that. So the index is rebuilt on a **temporary** disk while
 production keeps serving search. Then the old index is replaced, and the temporary disk is
@@ -29,8 +34,9 @@ That warning is the cue to start. Queued archives wait safely until the rebuild 
 
 ## What it costs
 
-- **Temporary disk:** 250 GB on Balanced performance, about $0.0425 per GB-month, billed per
-  second. That's about **$0.35 a day**.
+- **Temporary disk:** 300 GB on Balanced performance, about $0.0425 per GB-month, billed per
+  second. That's about **$0.42 a day**. It is 300 GB, not 250, so that compaction has room: it
+  needs the index's size free a second time.
 - **Duration:** the copy probably takes 1–4 days. It writes a fresh index of roughly 40 million
   records, and it slows as the index grows. `status.sh` shows the real rate and time left after
   the first hour, and the cost so far at any time.
@@ -48,9 +54,9 @@ That warning is the cue to start. Queued archives wait safely until the rebuild 
 | 0 | you, once | Pay-as-you-go account and a budget alert | up |
 | 1 | Claude | Ship the trimmed schema | up |
 | 2 | you | Create and attach the temporary disk | up |
-| 3 | Claude | `prepare.sh`: format, mount, pause the harvester, start the rebuild engine | up |
+| 3 | Claude | `prepare.sh`: format, mount, pause the harvester, start the rebuild engine (v1.58) | up |
 | 4 | Claude | `copy.sh`, then `status.sh` until done (days) | up |
-| 5 | Claude | `verify.sh` | up |
+| 5 | Claude | `compact.sh`, then `verify.sh` | up |
 | 6 ⚠ | Claude, on your go-ahead | `swap.sh --yes` | **offline ~20–30 min** |
 | 7 | Claude | `cleanup.sh`, right after the swap | up |
 | 8 | you, right away | Detach and **delete** the temporary disk | up |
@@ -76,13 +82,17 @@ The guard in `schema.apply_index_settings` holds the new settings back from the 
 deploy logs *"Index settings differ from schema.py … not applied"*. The rebuild tools need the
 new schema in the harvester image.
 
+Nothing needs deploying for the engine version. `meili_engine.sh` names the target (v1.58), and
+production always starts the version that wrote the index it has on disk. So `pnpm deploy:meili`
+keeps starting v1.12 until the swap, and v1.58 after it.
+
 ## 2. [you] Create and attach the temporary disk
 
 1. **Storage → Block Storage → Block Volumes → Create block volume**:
    - Name: `lineage-rebuild-temp`
    - Compartment: the server's
    - Availability domain: the server's (`EU-ZURICH-1-AD-1`)
-   - Size: **250 GB**
+   - Size: **300 GB**
    - Target volume performance: **Balanced**
    - Leave backups off.
 2. When it shows **Available**: **Compute → Instances →** the server **→ Attached block volumes**
@@ -107,7 +117,7 @@ bash /opt/archival-harvester/ops/rebuild/prepare.sh
    disk that's about to be deleted.
 3. **Stops the harvester.** It refuses if an archive is mid-ingest, unless the harvester paused
    for low disk. The queue is kept.
-4. **Starts the rebuild engine:** a second Meilisearch v1.12 on `127.0.0.1:7701`, with its
+4. **Starts the rebuild engine:** a second Meilisearch, v1.58, on `127.0.0.1:7701`, with its
    data on the temporary disk.
 5. **Copies the master key** from the production container into root-only tmpfs. The key
    never appears on a command line.
@@ -137,11 +147,17 @@ bash /opt/archival-harvester/ops/rebuild/status.sh
 temporary disk's cost so far. Search stays up throughout, though it may be a little slower:
 both engines share the server's memory.
 
-## 5. [Claude] Verify
+## 5. [Claude] Compact, then verify
 
 ```bash
+bash /opt/archival-harvester/ops/rebuild/compact.sh
 bash /opt/archival-harvester/ops/rebuild/verify.sh
 ```
+
+`compact.sh` rewrites the rebuilt index without its slack, about a tenth smaller. Production is
+not involved. If the temporary disk has less free space than the index's own size, it skips
+itself and says so; the index is fine either way. Compacting after a verification cancels that
+verification, so verify last.
 
 `verify.sh` changes nothing. It only writes `verified.json` if all of these pass:
 
@@ -162,8 +178,13 @@ bash /opt/archival-harvester/ops/rebuild/swap.sh --yes
 2. Stops the copy tool, the harvester, the rebuild engine and production search.
 3. **Deletes the old index.** This can't be undone.
 4. Copies the rebuilt index into `/opt/meili_data`.
-5. Starts production search and checks it: record count, settings, and that a search answers.
+5. Starts production search **on v1.58**, in a new container, and checks it: record count,
+   settings, and that a search answers. The old v1.12 container is kept, stopped, until those
+   checks pass.
 6. Starts the harvester again. The queue resumes.
+
+There is no way back to v1.12 after step 3: the old index is gone, and v1.12 cannot open the new
+one.
 
 Search is offline for the copy, roughly 20–30 minutes for about 140 GB.
 
@@ -212,12 +233,15 @@ Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harveste
 
 ## Afterwards
 
-- **Disk:** production runs the trimmed index, about 3.2 kB per record.
-- **Free space:** with about 43 million records, roughly 50 GB is free, which is room for the rest
-  of the corpus.
+- **Engine:** production runs Meilisearch v1.58. Later upgrades are a separate job: a newer engine
+  needs `--upgrade-db` to open an older index, which `deploy_meili.sh` does not pass.
+- **Disk:** production runs the trimmed index: about 2.9 kB per record compacted, 3.2 kB if
+  compaction was skipped. It grows slack back as records are added.
+- **Free space:** with about 43 million records, roughly 50–60 GB is free, which is room for the
+  rest of the corpus.
 - **The disk guard keeps watching.** If the main disk fills up again, the remaining options are:
   - a larger permanent disk;
-  - a newer Meilisearch version, which may compress stored records;
-  - dropping more fields.
+  - dropping more fields, or storing less in each record (`persons` is a third of it);
+  - compressing stored records, which no Meilisearch version does and would mean our own fork.
 - **Afterwards, update this runbook** with the actual duration, the size before and after, and the
   real cost.

@@ -335,8 +335,11 @@ function deployMeili(config) {
   step('Deploying self-hosted Meilisearch database container');
   const target = `${config.ociUser}@${config.ociHost}`;
 
-  step(`Syncing deploy_meili.sh to ${target}:/opt/archival-harvester/`);
-  run('scp', ['-i', config.ociKey, 'services/archival-harvester/deploy_meili.sh', `${target}:/opt/archival-harvester/deploy_meili.sh`]);
+  // meili_engine.sh holds the version and the container's options; the index
+  // rebuild scripts start their engine from the same file.
+  step(`Syncing deploy_meili.sh and meili_engine.sh to ${target}:/opt/archival-harvester/`);
+  run('scp', ['-i', config.ociKey, 'services/archival-harvester/deploy_meili.sh',
+    'services/archival-harvester/meili_engine.sh', `${target}:/opt/archival-harvester/`]);
 
   // The key travels in a file, as the gateway's secrets do. It used to be an
   // ssh argument, which `run` echoes into the deploy output and which shows in

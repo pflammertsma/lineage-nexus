@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Step 4: replace the live index with the verified rebuild. Search is offline
+# Step 6: replace the live index with the verified rebuild. Search is offline
 # for the duration of the file copy, roughly 20-30 minutes.
 #
 #   bash /opt/archival-harvester/ops/rebuild/swap.sh --yes
@@ -8,6 +8,10 @@
 # The old index is deleted to make room; that cannot be undone. Until
 # cleanup.sh runs, the verified rebuild stays on the temporary disk, so an
 # interrupted or failed copy can always be redone with --resume.
+#
+# This is also the engine upgrade: the rebuilt index was written by the target
+# version, which the old production container cannot open. So production gets
+# a new container, of the version its new index names (meili_image_for).
 source "$(dirname "$0")/common.sh"
 
 YES=0; RESUME=0
@@ -33,13 +37,16 @@ if [ $RESUME -eq 0 ]; then
   say "Verified again just now."
 fi
 
+# Read while a container that carries it is certain to exist.
+KEY_FILE=$(key_file)
+
 say "Stopping the copy tool, the harvester and the rebuild engine"
 sudo docker rm -f rebuild-copy > /dev/null 2>&1 || true
 sudo docker stop -t 30 harvester > /dev/null 2>&1 || true
 sudo docker stop -t 120 meili-rebuild > /dev/null
 
 say "Stopping production search"
-sudo docker stop -t 120 meilisearch > /dev/null
+sudo docker stop -t 120 meilisearch > /dev/null 2>&1 || true     # absent if a previous attempt got further
 
 if [ $RESUME -eq 0 ]; then
   sudo touch "$WORK/swap_started"
@@ -62,8 +69,16 @@ else
 fi
 sync
 
-say "Starting production search"
-sudo docker start meilisearch > /dev/null
+IMAGE=$(meili_image_for "$LIVE_DATA")
+say "Starting production search on $IMAGE"
+# The old container is kept, stopped, until the new one has passed its checks.
+if container_exists meilisearch-old; then
+  sudo docker rm -f meilisearch > /dev/null 2>&1 || true     # a previous attempt's
+elif container_exists meilisearch; then
+  sudo docker rename meilisearch meilisearch-old
+fi
+run_meili meilisearch "$IMAGE" "$KEY_FILE" "$LIVE_DATA" 7700 always \
+  -e MEILI_SERVER_PROVIDER="docker" > /dev/null
 wait_healthy 7700 || die "Meilisearch did not come back. Check: sudo docker logs meilisearch. The rebuild is intact on $DATA; to retry: swap.sh --resume --yes"
 
 if ! tool verify.py --live-only; then
@@ -72,6 +87,7 @@ fi
 
 echo "{\"swapped_at\": $(date +%s)}" | sudo tee "$WORK/swapped.json" > /dev/null
 sudo rm -f "$WORK/swap_started"
+sudo docker rm meilisearch-old > /dev/null 2>&1 || true
 say "Starting the harvester"
 sudo docker start harvester > /dev/null 2>&1 || true
 

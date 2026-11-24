@@ -9,7 +9,7 @@
 source "$(dirname "$0")/common.sh"
 
 # --- the disk ----------------------------------------------------------------
-[ -e "$DEVICE" ] || die "$DEVICE does not exist. Attach the volume in the OCI console with that device path (runbook step 3)."
+[ -e "$DEVICE" ] || die "$DEVICE does not exist. Attach the volume in the OCI console with that device path (runbook step 2)."
 REAL=$(readlink -f "$DEVICE")
 ROOT_DISK=/dev/$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
 [ "$REAL" != "$ROOT_DISK" ] || die "$DEVICE is the main disk ($ROOT_DISK). Refusing."
@@ -54,16 +54,10 @@ fi
 
 # --- the rebuild engine ---------------------------------------------------------
 if ! container_exists meili-rebuild; then
-  say "Starting the rebuild engine on port $PORT"
-  sudo docker run -d --name meili-rebuild \
-    --restart unless-stopped \
-    --log-opt max-size=50m --log-opt max-file=3 \
-    --net=host \
-    -v "$DATA":/meili_data \
-    --env-file "$(key_file)" \
-    -e MEILI_ENV=production -e MEILI_LOG_LEVEL=INFO -e MEILI_NO_ANALYTICS=true \
-    -e MEILI_MAX_INDEXING_MEMORY=3GiB -e MEILI_HTTP_ADDR=127.0.0.1:$PORT \
-    "$MEILI_IMAGE" > /dev/null
+  say "Starting the rebuild engine ($MEILI_IMAGE) on port $PORT"
+  KEY_FILE=$(key_file)
+  run_meili meili-rebuild "$MEILI_IMAGE" "$KEY_FILE" "$DATA" "$PORT" unless-stopped \
+    -e MEILI_NO_ANALYTICS=true > /dev/null
 else
   sudo docker start meili-rebuild > /dev/null
 fi

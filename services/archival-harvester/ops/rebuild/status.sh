@@ -6,6 +6,6 @@ source "$(dirname "$0")/common.sh"
 
 mounted || die "$MOUNT is not mounted: no rebuild in progress (or run prepare.sh after a reboot)."
 tool status.py
-for c in meili-rebuild rebuild-copy harvester meilisearch; do
+for c in meili-rebuild rebuild-copy harvester meilisearch meilisearch-old; do
   printf '  container %-14s %s\n' "$c" "$(sudo docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo absent)"
 done

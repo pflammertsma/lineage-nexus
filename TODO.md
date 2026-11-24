@@ -924,8 +924,14 @@ settings, used bytes per record, 2.81 kB in all):
   quarter to a third of the trimmed index, not built or measured). Upstream
   has none.
 
-- [ ] Decide: build the planned rebuild on v1.58 (one line,
-  `ops/rebuild/common.sh`) and compact before the swap.
+- [x] **Decided 2026-11-24: the rebuild is also the upgrade to v1.58**, with a
+  compaction step before the swap. `meili_engine.sh` names the target version;
+  production starts whichever version wrote the index on disk, so
+  `deploy:meili` stays on v1.12 until `swap.sh` and follows to v1.58 after.
+  Tested end to end on made-up records (v1.12 live engine, v1.58 rebuild
+  engine): copy, compact, verify, the settings guard, the client's
+  `add_documents`, and every gateway endpoint the deploy probes. Not tested:
+  `prepare.sh`, `swap.sh` and `cleanup.sh` themselves, which need the host.
 - [ ] A fork is only worth it for document compression; decide after the
   rebuild, with real per-database sizes from the full index.
 
