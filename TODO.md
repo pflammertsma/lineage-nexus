@@ -853,12 +853,15 @@ in a fresh v1.12 container, each line adding one change to the one above:
 | C | ~178 GB |
 | D | ~167 GB |
 
-- [ ] **Enlarge the volume first.** Every option needs it: the savings only
-  appear in a rebuilt index, and a settings change reindexes all documents in
-  place (peak usage unknown), while building a second index beside the first
-  needs old + new ≈ 260 GB.
-- [ ] Then apply C (and D if prefix matching can go) to `schema.py` and
-  reindex, while nothing is harvesting.
+- [x] **Decided 2026-11-24: no permanent enlargement** (it would cost ~$8.50 a
+  month and can never shrink). The trim (C + D, keeping `by_*`) waits on
+  branch `index-trim`. When the disk fills, the harvester pauses itself, and
+  the index is rebuilt on a temporary 250 GB disk that is deleted straight
+  after (a few dollars, billed per second): **`docs/runbooks/index-rebuild.md`**,
+  scripts in `services/archival-harvester/ops/rebuild/`.
+- [ ] Run that runbook when the admin panel shows "Harvesting is paused: the
+  disk is nearly full". Before then: pay-as-you-go account and a $5 budget
+  alert (runbook step 0).
 
 ### A2h. Telemetry made measurable
 

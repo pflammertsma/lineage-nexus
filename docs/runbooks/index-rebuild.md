@@ -1,0 +1,223 @@
+# Runbook: rebuild the search index on a temporary disk
+
+**Status:** planned, not started. Do this when the main disk fills up.
+**Last updated:** 2026-11-24.
+
+## Why
+
+The search index is nearly the whole disk: 139 GB of the server's 193 GB, at about 3.95 kB per
+record. It does not fit the full corpus of about 51.6 million records. Trimmed settings
+(branch `index-trim`: facet search off, prefix search off, 11 unused filter fields dropped;
+measured in `TODO.md` A2i) make it about 20% smaller. At that size the full corpus fits the
+free 200 GB disk.
+
+Applying the settings in place would grow the index file to old plus new before it frees anything.
+There is not enough room for that. So the index is rebuilt on a **temporary** disk while
+production keeps serving search. Then the old index is replaced, and the temporary disk is
+deleted. Billing is per second, so the temporary disk costs a few dollars at most. A permanently
+bigger disk would cost about $8.50 a month and could never shrink back.
+
+## When
+
+The harvester pauses itself when the disk runs low, and the admin panel shows *"Harvesting is
+paused: the disk is nearly full"*:
+
+- below 20 GB free, it starts no new archive;
+- below 8 GB free, it stops the one in progress, which stays queued.
+
+That warning is the cue to start. Queued archives wait safely until the rebuild is done.
+
+## What it costs
+
+- **Temporary disk:** 250 GB on Balanced performance, about $0.0425 per GB-month, billed per
+  second. That's about **$0.35 a day**.
+- **Duration:** the copy probably takes 1–4 days. It writes a fresh index of roughly 40 million
+  records, and it slows as the index grows. `status.sh` shows the real rate and time left after
+  the first hour, and the cost so far at any time.
+- **Expected total:** $1–3.
+
+## Who does what
+
+- **You:** the OCI console steps, marked **[you]**.
+- **Me:** everything on the server, marked **[Claude]**. I connect with the deploy key, run the
+  scripts in `services/archival-harvester/ops/rebuild/`, and report back.
+- **Your go-ahead:** the steps marked ⚠ can't be undone, and need your go-ahead first.
+
+| # | Who | Step | Search |
+|---|-----|------|--------|
+| 0 | you, once | Pay-as-you-go account and a budget alert | up |
+| 1 | Claude | Ship the trimmed schema | up |
+| 2 | you | Create and attach the temporary disk | up |
+| 3 | Claude | `prepare.sh`: format, mount, pause the harvester, start the rebuild engine | up |
+| 4 | Claude | `copy.sh`, then `status.sh` until done (days) | up |
+| 5 | Claude | `verify.sh` | up |
+| 6 ⚠ | Claude, on your go-ahead | `swap.sh --yes` | **offline ~20–30 min** |
+| 7 | Claude | `cleanup.sh`, right after the swap | up |
+| 8 | you, right away | Detach and **delete** the temporary disk | up |
+
+---
+
+## 0. [you] Once, ahead of time
+
+1. **Pay-as-you-go:** the free tier alone doesn't allow storage beyond 200 GB. Upgrade in
+   **Billing & Cost Management → Upgrade and Manage Payment**. It can take a while to be
+   approved, so do it before you need it.
+2. **Budget alert:** in **Billing & Cost Management → Budgets → Create budget**, choose your
+   compartment, a monthly amount of $5, and an alert rule at 50% to your email. This catches a
+   forgotten disk early.
+
+## 1. [Claude] Ship the trimmed schema
+
+1. Merge `index-trim` into `main`.
+2. Run `pnpm deploy:archival`.
+3. Run `pnpm deploy:harvester -- --when-idle`.
+
+The guard in `schema.apply_index_settings` holds the new settings back from the live index; the
+deploy logs *"Index settings differ from schema.py … not applied"*. The rebuild tools need the
+new schema in the harvester image.
+
+## 2. [you] Create and attach the temporary disk
+
+1. **Storage → Block Storage → Block Volumes → Create block volume**:
+   - Name: `lineage-rebuild-temp`
+   - Compartment: the server's
+   - Availability domain: the server's (`EU-ZURICH-1-AD-1`)
+   - Size: **250 GB**
+   - Target volume performance: **Balanced**
+   - Leave backups off.
+2. When it shows **Available**: **Compute → Instances →** the server **→ Attached block volumes**
+   (the **Storage** tab in the newer console) **→ Attach block volume**:
+   - Volume: `lineage-rebuild-temp`
+   - Device path: **`/dev/oracleoci/oraclevdb`**. The scripts look for exactly this path.
+   - Attachment type: **Paravirtualized**
+   - Access: Read/write
+3. Tell me when it shows **Attached**. Billing has started.
+
+## 3. [Claude] Prepare
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/prepare.sh
+```
+
+`prepare.sh` does five things:
+
+1. **Formats the new disk.** It refuses if the device is the main disk, has partitions, or holds
+   any filesystem it didn't create itself.
+2. **Mounts it at `/mnt/rebuild`.** It isn't added to `fstab`, so a reboot never waits for a
+   disk that's about to be deleted.
+3. **Stops the harvester.** It refuses if an archive is mid-ingest, unless the harvester paused
+   for low disk. The queue is kept.
+4. **Starts the rebuild engine:** a second Meilisearch v1.12 on `127.0.0.1:7701`, with its
+   data on the temporary disk.
+5. **Copies the master key** from the production container into root-only tmpfs. The key
+   never appears on a command line.
+
+It's safe to run again, for example after a reboot: it remounts and reuses the disk, and never
+formats it twice.
+
+## 4. [Claude] Copy
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/copy.sh
+bash /opt/archival-harvester/ops/rebuild/status.sh
+```
+
+`copy.sh` starts `copy_documents.py` in the background, as a container called `rebuild-copy`.
+
+- **Settings first:** it applies `schema.py`'s settings to the empty rebuild index before the
+  first record, so the index is built once, already trimmed.
+- **Reads, never writes:** it reads every record from production 10,000 at a time, and drops the
+  fields the trimmed schema no longer has.
+- **Resumable:** progress is saved after every batch, so running `copy.sh` again continues where
+  it stopped.
+- **Guarded:** it stops if production's record count changes, which would mean something wrote
+  to it, or if the rebuild engine rejects a batch.
+
+`status.sh` shows records copied, rate, time left, the size of both indexes, free space and the
+temporary disk's cost so far. Search stays up throughout, though it may be a little slower:
+both engines share the server's memory.
+
+## 5. [Claude] Verify
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/verify.sh
+```
+
+`verify.sh` changes nothing. It only writes `verified.json` if all of these pass:
+
+- **Counts:** the same number of records as production, and nothing left to index.
+- **Settings:** exactly `schema.py`'s.
+- **Records:** 300 records sampled across the index, each identical to production's once the
+  dropped fields are taken out.
+- **Search:** 30 of those records, searched by their own names, are found just as in production.
+- **Room:** enough space on the main disk for the new index once the old one is removed.
+
+## 6. ⚠ [Claude, on your go-ahead] Swap
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/swap.sh --yes
+```
+
+1. Verifies again.
+2. Stops the copy tool, the harvester, the rebuild engine and production search.
+3. **Deletes the old index.** This can't be undone.
+4. Copies the rebuilt index into `/opt/meili_data`.
+5. Starts production search and checks it: record count, settings, and that a search answers.
+6. Starts the harvester again. The queue resumes.
+
+Search is offline for the copy, roughly 20–30 minutes for about 140 GB.
+
+If anything fails after step 3, the verified index is still on the temporary disk, and
+`swap.sh --resume --yes` redoes the copy. `cleanup.sh` refuses to run while a swap is half done,
+so the temporary disk can't be released while it holds the only good index.
+
+## 7. [Claude] Clean up, right after the swap
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/cleanup.sh
+```
+
+1. Removes the rebuild containers.
+2. Unmounts the disk.
+3. Erases the copied key.
+4. Prints how long the disk was in use and what it cost.
+5. Prints the console steps for step 8.
+
+## 8. [you] Delete the temporary disk, right away
+
+1. **Compute → Instances →** the server **→ Attached block volumes →** `lineage-rebuild-temp`
+   **→ ⋮ → Detach**. Wait until it's gone from the list.
+2. **Storage → Block Storage → Block Volumes →** `lineage-rebuild-temp` **→ Terminate**. Don't
+   keep a backup.
+3. Confirm it shows as **Terminated**. The next day, check **Cost Analysis**: block volume charges
+   should stop at the time you terminated it.
+
+---
+
+## Giving up
+
+Any time **before** the swap:
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/cleanup.sh --abandon
+```
+
+Production was never touched. This removes the rebuild containers and starts the harvester
+again. Then do step 8.
+
+## If the server reboots mid-rebuild
+
+The rebuild engine restarts by itself, but the temporary disk isn't remounted automatically.
+Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harvester stays stopped.
+
+## Afterwards
+
+- **Disk:** production runs the trimmed index, about 3.2 kB per record.
+- **Free space:** with about 43 million records, roughly 50 GB is free, which is room for the rest
+  of the corpus.
+- **The disk guard keeps watching.** If the main disk fills up again, the remaining options are:
+  - a larger permanent disk;
+  - a newer Meilisearch version, which may compress stored records;
+  - dropping more fields.
+- **Afterwards, update this runbook** with the actual duration, the size before and after, and the
+  real cost.
