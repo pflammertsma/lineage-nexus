@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight, X } from 'lucide-react';
+import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight, X, RefreshCw } from 'lucide-react';
 import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
 import { kindName } from '../corpusColors';
 import { formatDuration, formatAgo } from '../utils/formatters';
@@ -287,6 +287,17 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           </span>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          {updatePending && (
+            <span
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-accent/40 bg-accent/10 text-accent text-xs font-medium cursor-help"
+              title={harvesting
+                ? 'A harvester update is waiting: it applies when this archive is done, before the next one starts.'
+                : 'A harvester update is being applied; queued archives start right after.'}
+            >
+              <RefreshCw size={13} className="shrink-0" />
+              Update
+            </span>
+          )}
           {busy && (
             <Button
               onClick={() => setConfirmCancelOpen(true)}
@@ -431,14 +442,6 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           <p className="text-xs text-secondary italic">empty</p>
         )}
         {queueError && <p className="text-xs text-red-400 mt-2">{queueError}</p>}
-        {updatePending && (
-          <p className="text-xs text-secondary mt-2 flex items-center gap-1.5">
-            <Loader2 size={12} className="animate-spin shrink-0" />
-            {harvesting
-              ? 'A harvester update is waiting: it applies when this archive is done, before the next one starts.'
-              : 'A harvester update is being applied; queued archives start right after.'}
-          </p>
-        )}
       </div>
 
       {/* Problems stay visible: they are the one thing here that needs action */}
