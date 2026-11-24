@@ -201,7 +201,6 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
   // waiting ones have had nothing spent on them yet.
   const batchRecords = rawBatch?.documents;
   const batchEta = rawBatch?.eta_seconds;
-  const waitingBatches = queue.enqueued || 0;
   const fileName = (label) => kindName(String(label).split('.')[1]);
   const heldForDisk = indexing.harvest_queue?.worker_held?.reason === 'low_disk'
     ? indexing.harvest_queue.worker_held
@@ -687,15 +686,6 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                   ))}
                 </fieldset>
 
-                <p className="text-[11px] text-secondary leading-relaxed">
-                  {waitingBatches > 0
-                    ? `Either way, the ${waitingBatches} batch${waitingBatches === 1 ? '' : 'es'} still waiting ${waitingBatches === 1 ? 'is' : 'are'} dropped. `
-                    : ''}
-                  {hq.current
-                    ? 'Harvesting stops within seconds. Files whose records all reached the index stay done; the rest are harvested again next time.'
-                    : 'Dropped records are not searchable until their archive is harvested again.'}
-                </p>
-
                 {hq.current && upNext.length > 0 && (
                   <label className="flex items-center gap-2 text-xs text-primary cursor-pointer">
                     <input
@@ -704,7 +694,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                       onChange={(e) => setClearQueueToo(e.target.checked)}
                       className="accent-red-500"
                     />
-                    Also empty the queue ({upNext.length} archive{upNext.length === 1 ? '' : 's'}), so the next one does not start
+                    Also clear the queue
                   </label>
                 )}
               </>
