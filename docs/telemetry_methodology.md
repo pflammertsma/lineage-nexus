@@ -79,6 +79,29 @@ history model applies.
 
 ---
 
+## Archive telemetry — from 2026-11-24
+
+What to evaluate the panel's estimates against: an archive, from the start
+of its harvest to when its last record is searchable. That is the time an
+admin waits and the "time left" the panel shows. (The batch telemetry above
+describes the search engine's internal units, and feeds its estimate.)
+
+`/opt/ingest-logs/archive_telemetry.jsonl`, one event per line, downloadable
+from the admin panel (History → Archive timings) or
+`/api/v1/admin/archive-telemetry`:
+
+| event | written by | carries |
+|---|---|---|
+| `start` | harvester | `mode` (full/delta) |
+| `sample` | gateway, every minute | `shown_eta_seconds` (what the panel showed), `stage` (harvesting/indexing), harvest and engine estimates, progress, files, records sent, engine tasks |
+| `harvested` | harvester | every file sent; only indexing left |
+| `complete` | harvester | `duration_seconds`, `engine_wait_seconds` (after the last file), files, bytes, records |
+| `cancelled` | harvester | mode, files kept and to redo |
+
+`python services/archival-harvester/eta_report.py <download>` compares the
+time left shown with what really remained at 10, 25, 50, 75 and 90% of each
+run.
+
 ## Metrics storage tiers
 
 Separate from batch telemetry, the sampler keeps three tiers of system and

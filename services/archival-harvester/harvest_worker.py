@@ -175,6 +175,7 @@ class Harvester:
     if entry["stage"] == "ingesting":
       logger.info("harvesting %s (%s)", code, "delta" if entry["delta"] else "full")
       self.run_started = time.time()
+      self._telemetry("start", code, mode="delta" if entry["delta"] else "full")
       self.ingest(code, entry["delta"])
       if self.stopping.is_set():
         return True  # leave it as current, still ingesting
@@ -183,6 +184,8 @@ class Harvester:
       if self.held:
         return True  # leave it as current, still ingesting
       harvest_queue.mark_indexing(code)
+      self.harvested_at = time.time()
+      self._telemetry("harvested", code, started=self.run_started)
     else:
       logger.info("resuming %s: ingest already finished, waiting on the engine", code)
 
@@ -191,6 +194,7 @@ class Harvester:
       return True  # leave it as current, indexing
     if self.cancelling:
       return self._finish_cancel(code)
+    self._telemetry_complete(code)
     harvest_queue.finish(code)
     self.run_started = 0.0
     self.current = None
@@ -263,6 +267,37 @@ class Harvester:
       logger.warning("engine still busy after %ss; starting the next archive", ENGINE_WAIT_TIMEOUT_SECONDS)
 
 
+  # --- archive telemetry -----------------------------------------------------
+
+  def _telemetry(self, event: str, code: str, **fields):
+    try:
+      harvest_queue.record_archive_event(event, code, **fields)
+    except Exception as exc:  # telemetry must never stop a harvest
+      logger.warning("could not record archive telemetry: %s", exc)
+
+  def _telemetry_complete(self, code: str):
+    """The archive is fully searchable: how long it really took, and in what parts."""
+    archive = code.split(".")[0]
+    plan = harvest_queue._read_file("plan.json") or {}
+    started = plan.get("started") if plan.get("files") else None
+    started = started or self.run_started or None
+    now = time.time()
+    records = manifest.load()
+    files = [f for f in plan.get("files") or [] if f.split(".")[0] == archive]
+    harvested = getattr(self, "harvested_at", None)
+    self._telemetry(
+      "complete", code,
+      started=started, finished=now,
+      duration_seconds=round(now - started) if started else None,
+      # The part after every file was sent: the search engine catching up.
+      engine_wait_seconds=round(now - harvested) if harvested else None,
+      files=len(files),
+      bytes=sum((plan.get("bytes") or {}).get(f, 0) for f in files) or None,
+      records=sum((records.get(f) or {}).get("records") or 0 for f in files
+                  if ((records.get(f) or {}).get("harvested_at") or 0) >= (started or 0) - 60) or None,
+    )
+    self.harvested_at = None
+
   # --- cancelling ------------------------------------------------------------
 
   def _cancel_engine_tasks(self):
@@ -309,6 +344,8 @@ class Harvester:
     kept = sorted(f for f in planned if (records.get(f) or {}).get("complete"))
     unfinished = sorted(f for f in planned if f not in kept)
 
+    self._telemetry("cancelled", code, mode=request["mode"], started=since,
+                    files_kept=kept, files_to_redo=unfinished)
     harvest_queue.finish(code)
     if request.get("clear_queue"):
       harvest_queue.clear()

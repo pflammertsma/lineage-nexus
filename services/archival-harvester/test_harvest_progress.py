@@ -10,7 +10,7 @@ behaviour across restarts of either container.
 - A harvester stopped mid-run resumes the same archive at the stage it
   reached, and a full harvest comes back as a full harvest.
 """
-import json, os, sys, tempfile
+import json, os, statistics, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -334,6 +334,61 @@ try:
   check("nothing to cancel is refused", "accepted", "refused")
 except HTTPException as exc:
   check("nothing to cancel is refused", exc.status_code, 409)
+
+
+# --- archive telemetry: what each archive really took -------------------------
+def telemetry():
+  return harvest_queue.archive_events()
+
+tel = os.path.join(LOGS, harvest_queue.ARCHIVE_TELEMETRY)
+if os.path.exists(tel):
+  os.remove(tel)
+reset({"current": None, "pending": ["eal"], "delta": False})
+with open(os.path.join(LOGS, "plan.json"), "w", encoding="utf-8") as f:
+  json.dump({"started": time.time() - 3600, "files": ["eal.bev", "eal.bsg"], "bytes": {"eal.bev": 900, "eal.bsg": 100}}, f)
+h = Recorder()
+h.run_once()
+events = telemetry()
+check("a run records start, harvested and complete", [e["event"] for e in events], ["start", "harvested", "complete"])
+done = events[-1]
+check("complete carries the real duration, from the run plan's start", round(done["duration_seconds"] / 60), 60)
+check("and how long the search engine took after the last file", done["engine_wait_seconds"] is not None, True)
+check("and what was harvested", (done["files"], done["bytes"], done["archive"]), (2, 1000, "eal"))
+
+setup_cancel({"current": None, "pending": ["den"]})
+class CancelsAtOnce(harvest_worker.Harvester):
+  def ingest(self, code, delta):
+    harvest_queue.request_cancel(code, "now", clear_queue=False)
+    self.cancelling = harvest_queue.cancel_request(code)
+    return 0
+CancelsAtOnce(engine_idle=lambda: True, sleep=lambda s: None, disk_free=lambda: 100.0,
+              engine_cancel=lambda s: None, dropped_tasks=lambda since: set()).run_once()
+check("a cancelled run is recorded as such", telemetry()[-1]["event"], "cancelled")
+
+# The gateway samples what the panel showed, once a minute.
+import routes.indexing as indexing
+indexing._last_archive_sample["time"] = 0
+before = len(telemetry())
+ingest = {"phase": "streaming", "eta_seconds": 1800, "progress_percent": 40.0, "files_completed": 1, "files_total": 2, "submitted": 1000}
+indexing._sample_archive(ingest, "eal", 600, 5)
+indexing._sample_archive(ingest, "eal", 600, 5)
+sample = telemetry()[-1]
+check("one sample a minute, however often the panel asks", len(telemetry()) - before, 1)
+check("while harvesting it records the harvest's time left", (sample["stage"], sample["shown_eta_seconds"]), ("harvesting", 1800))
+indexing._last_archive_sample["time"] = 0
+indexing._sample_archive(dict(ingest, phase="indexing_in_engine"), "eal", 600, 5)
+check("once only indexing is left, the engine's", (telemetry()[-1]["stage"], telemetry()[-1]["shown_eta_seconds"]), ("indexing", 600))
+
+# The report compares what was shown with what remained.
+import eta_report
+t0 = 1_000_000
+synthetic = [{"event": "start", "archive": "x", "time": t0, "mode": "full"}]
+synthetic += [{"event": "sample", "archive": "x", "time": t0 + m * 60, "shown_eta_seconds": (100 - m) * 60 - 1200}
+              for m in range(0, 100, 5)]
+synthetic += [{"event": "complete", "archive": "x", "time": t0 + 100 * 60, "engine_wait_seconds": 1200}]
+result = eta_report.report(synthetic)
+check("the report finds the run", len(result["runs"]), 1)
+check("and that the panel promised 20 minutes too little", round(statistics.median(result["errors"]) / 60), -20)
 
 
 # --- the gateway reports from the shared queue ------------------------------

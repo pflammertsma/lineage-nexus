@@ -691,6 +691,8 @@ def admin_indexing():
   is_active_ingest = ingest_status.get("is_active", False)
   is_actually_busy = bool((enqueued + processing) > 0 or current_arch or pending_archs or is_active_ingest)
 
+  _sample_archive(harvest_ctx, current_arch, eta_seconds, enqueued + processing)
+
   return {
     "status": "success",
     "documents": documents,
@@ -730,6 +732,48 @@ def admin_indexing():
     "eta_seconds": eta_seconds if is_actually_busy else None,
     "naive_eta_seconds": naive_eta_seconds if is_actually_busy else None,
   }
+
+
+ARCHIVE_SAMPLE_SECONDS = 60
+_last_archive_sample = {"time": 0.0}
+
+
+def _sample_archive(ingest: Dict[str, Any], archive: Optional[str], engine_eta, engine_tasks: int):
+  """
+  Once a minute while an archive is in progress: what the panel showed. The
+  time left there is the harvest's estimate while files are being read, and
+  the search engine's once only indexing is left.
+  """
+  if not archive or time.time() - _last_archive_sample["time"] < ARCHIVE_SAMPLE_SECONDS:
+    return
+  _last_archive_sample["time"] = time.time()
+  import harvest_queue
+  plan = harvest_queue._read_file("plan.json") or {}
+  finishing = ingest.get("phase") == "indexing_in_engine"
+  try:
+    harvest_queue.record_archive_event(
+      "sample", archive,
+      started=plan.get("started"),
+      stage="indexing" if finishing else "harvesting",
+      shown_eta_seconds=engine_eta if finishing else ingest.get("eta_seconds"),
+      harvest_eta_seconds=ingest.get("eta_seconds"),
+      engine_eta_seconds=engine_eta,
+      progress_percent=100 if finishing else ingest.get("progress_percent"),
+      files_done=ingest.get("files_completed"),
+      files_total=ingest.get("files_total"),
+      records_sent=ingest.get("submitted"),
+      engine_tasks=engine_tasks,
+    )
+  except Exception:
+    logger.exception("could not record an archive sample")
+
+
+@router.get("/api/v1/admin/archive-telemetry", dependencies=[Depends(require_admin)])
+def admin_archive_telemetry(archive: Optional[str] = Query(None, description="One archive code")):
+  """Every archive run's events: start, samples of the time left shown, completion."""
+  import harvest_queue
+  rows = harvest_queue.archive_events(archive)
+  return {"status": "success", "count": len(rows), "events": rows}
 
 
 @router.get("/api/v1/admin/batch-telemetry", dependencies=[Depends(require_admin)])

@@ -1,9 +1,26 @@
 import React, { useEffect } from 'react';
-import { History, X, AlertTriangle, CheckCircle2, Clock, Activity, ArrowRight, Archive } from 'lucide-react';
+import { History, X, AlertTriangle, CheckCircle2, Clock, Activity, ArrowRight, Archive, Download } from 'lucide-react';
 import { stamp, formatDuration, parseIsoDuration } from '../utils/formatters';
-import { getArchiveName } from '../config';
+import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
 
-export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTelemetry }) => {
+// Per-archive timings: when each archive started, the time left the panel
+// showed every minute, and when it was fully searchable. For checking the
+// estimates against reality (services/archival-harvester/eta_report.py).
+async function downloadArchiveTimings(getIdToken) {
+  const token = getIdToken ? await getIdToken() : null;
+  const res = await fetch(`${ADMIN_API_BASE_URL}/api/v1/admin/archive-telemetry`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const blob = new Blob([JSON.stringify(await res.json(), null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `archive_timings_${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTelemetry, getIdToken }) => {
   // Prevent background page scrolling when modal is open
   useEffect(() => {
     if (isOpen) {
@@ -51,6 +68,16 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
             </div>
           </div>
 
+          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadArchiveTimings(getIdToken).catch((err) => alert(`Could not download: ${err.message}`))}
+            className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs text-secondary hover:text-primary hover:bg-muted transition-colors cursor-pointer"
+            title="How long each archive took, and the time left the panel showed along the way"
+          >
+            <Download size={14} />
+            Archive timings
+          </button>
           <button
             type="button"
             onClick={onClose}
@@ -59,6 +86,7 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
           >
             <X size={18} />
           </button>
+          </div>
         </div>
 
         {/* Modal Body with Scrollable Batch Items */}

@@ -349,3 +349,41 @@ def finish_cancel(result: Dict[str, Any]) -> None:
 def last_cancel() -> Optional[Dict[str, Any]]:
   data = _read_file("last_cancel.json")
   return data if isinstance(data, dict) else None
+
+
+# --- archive telemetry --------------------------------------------------------
+#
+# One line per event in archive_telemetry.jsonl, so the time left shown in the
+# admin panel can be checked against what an archive really took, and the
+# estimate improved from that:
+#   start      an archive's harvest begins (the queue entry is claimed)
+#   harvested  every file has been read and sent to the search engine
+#   complete   the search engine has indexed the last of it: the archive is
+#              fully searchable. Carries the real duration.
+#   cancelled  the run was cancelled from the admin panel
+#   sample     written by the gateway every minute in between: progress and
+#              the time left the panel showed at that moment
+ARCHIVE_TELEMETRY = "archive_telemetry.jsonl"
+
+
+def record_archive_event(event: str, archive: str, **fields) -> None:
+  row = dict(fields, event=event, archive=archive, time=time.time())
+  with _locked():
+    with open(_path(ARCHIVE_TELEMETRY), "a", encoding="utf-8") as handle:
+      handle.write(json.dumps(row) + "\n")
+
+
+def archive_events(archive: Optional[str] = None) -> List[Dict[str, Any]]:
+  rows = []
+  try:
+    with open(_path(ARCHIVE_TELEMETRY), encoding="utf-8") as handle:
+      for line in handle:
+        try:
+          row = json.loads(line)
+        except ValueError:
+          continue
+        if archive is None or row.get("archive") == archive:
+          rows.append(row)
+  except OSError:
+    pass
+  return rows

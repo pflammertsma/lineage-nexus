@@ -655,6 +655,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         onClose={() => setShowBatchesModal(false)}
         recentBatches={indexing.recent_batches}
         onOpenTelemetry={onOpenTelemetry}
+        getIdToken={getIdToken}
       />
 
       {confirmCancelOpen && (
