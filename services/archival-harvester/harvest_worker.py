@@ -55,6 +55,28 @@ DISK_POLL_SECONDS = 30
 RUNBOOK = "docs/runbooks/index-rebuild.md"
 
 
+def clear_staged_downloads() -> int:
+  """
+  Removes exports an earlier, killed ingest left in its temporary folder.
+  Only run at start, when no ingest can be using them. ingest.py deletes its
+  own on SIGTERM; this catches the cases it cannot, such as SIGKILL.
+  """
+  folder = os.environ.get("INGEST_TMP_DIR", "/tmp")
+  removed = 0
+  try:
+    names = os.listdir(folder)
+  except OSError:
+    return 0
+  for name in names:
+    if name.endswith(".csv.gz") and name.count(".") == 3:  # <archive>.<kind>.csv.gz
+      try:
+        os.remove(os.path.join(folder, name))
+        removed += 1
+      except OSError:
+        pass
+  return removed
+
+
 def free_gb() -> float:
   return shutil.disk_usage(harvest_queue.log_dir()).free / 1e9
 
@@ -208,6 +230,9 @@ def _engine_idle() -> bool:
 
 
 def main() -> int:
+  removed = clear_staged_downloads()
+  if removed:
+    logger.info("removed %d export(s) a stopped ingest left behind", removed)
   harvester = Harvester()
   signal.signal(signal.SIGTERM, harvester.stop)
   signal.signal(signal.SIGINT, harvester.stop)

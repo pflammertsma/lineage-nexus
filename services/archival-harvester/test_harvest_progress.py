@@ -220,6 +220,33 @@ harvest_queue.write_heartbeat(time.time(), None, None)
 check("an idle harvester can be swapped at once", harvest_queue.update_ready(), True)
 
 
+# --- a resumed run counts the files it skipped --------------------------------
+reset({"current": "dar", "pending": [], "stage": "ingesting"})
+with open(os.path.join(LOGS, "plan.json"), "w", encoding="utf-8") as f:
+  json.dump({"started": time.time(), "files": ["dar.bev", "dar.bsg", "dar.bso", "dar.dtb_b"]}, f)
+with open(os.path.join(LOGS, "ingest.log"), "w", encoding="utf-8") as f:
+  f.write("  dar.bev: unchanged since 2026-11-22T10:00:00Z - skipped\n")
+  f.write("  dar.bsg: unchanged since 2026-11-22T11:00:00Z - skipped\n")
+  f.write("streaming dar.bso\n")
+job = harvest._current_ingest()
+check("skipped files count as done, so this reads file 3 of 4", (job["files_completed"], job["files_total"]), (2, 4))
+check("and the run is still active", job["is_active"], True)
+with open(os.path.join(LOGS, "ingest.log"), "a", encoding="utf-8") as f:
+  f.write("  dar.bso: 1,000 records from 1,200 rows (3.0s total)\n")
+  f.write("  dar.dtb_b: unchanged since 2026-11-22T12:00:00Z - skipped\n")
+check("all four done, skipped or not", harvest._current_ingest()["files_completed"], 4)
+
+
+# --- leftovers from a killed ingest are cleared at start -----------------------
+tmp = tempfile.mkdtemp()
+os.environ["INGEST_TMP_DIR"] = tmp
+for name in ("den.bsg.csv.gz", "dar.bev.csv.gz", "notes.txt", "backup.csv.gz"):
+  open(os.path.join(tmp, name), "w").close()
+check("two leftover exports removed", harvest_worker.clear_staged_downloads(), 2)
+check("nothing else touched", sorted(os.listdir(tmp)), ["backup.csv.gz", "notes.txt"])
+del os.environ["INGEST_TMP_DIR"]
+
+
 # --- the gateway reports from the shared queue ------------------------------
 reset({"current": "dar", "pending": ["den"], "stage": "ingesting"})
 snap = harvest.queue_snapshot()

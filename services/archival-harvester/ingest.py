@@ -35,6 +35,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import time
 import urllib.request
@@ -438,15 +439,15 @@ def ingest_file(index, archive: str, kind: str, limit: Optional[int] = None,
     staged = os.path.join(
         os.environ.get("INGEST_TMP_DIR", "/tmp"), f"{archive}.{kind}.csv.gz"
     )
-    size = download_export(url, staged)
-    logger.info("  %s.%s: fetched %.0f MB in %.0fs",
-                archive, kind, size / (1 << 20), time.time() - started)
-
     try:
+        size = download_export(url, staged)
+        logger.info("  %s.%s: fetched %.0f MB in %.0fs",
+                    archive, kind, size / (1 << 20), time.time() - started)
         return _ingest_staged(index, staged, archive, kind, limit, started, batch,
-                          since, manifest_data, version, dry_run)
+                              since, manifest_data, version, dry_run)
     finally:
-        # The staged copy exists only for the duration of one file.
+        # The staged copy exists only for the duration of one file, including
+        # when the run is stopped part-way (see install_stop_handler).
         try:
             os.unlink(staged)
         except OSError:
@@ -594,7 +595,23 @@ def _ingest_staged(index, staged: str, archive: str, kind: str,
     return count
 
 
+def install_stop_handler() -> None:
+    """
+    Turns SIGTERM into an ordinary exit, so `finally` blocks run.
+
+    The harvester stops an ingest with SIGTERM (a deploy with --force, the
+    low-disk safeguard, docker stop). Python's default for it is to die on the
+    spot, which left the export being processed in /tmp: up to a few hundred
+    MB per interruption, until the container was replaced.
+    """
+    def stop(signum, frame):
+        logger.warning("stopped by signal %d; cleaning up", signum)
+        raise SystemExit(128 + signum)
+    signal.signal(signal.SIGTERM, stop)
+
+
 def main() -> int:
+    install_stop_handler()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", nargs="*", help="archive codes, e.g. ade frl gra")
     parser.add_argument("--list", action="store_true", help="list available exports")

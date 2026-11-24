@@ -110,7 +110,6 @@ def _current_ingest(queue: Optional[Dict[str, Any]] = None) -> Optional[Dict[str
   file_percent = None
   rate = None
   waiting = False
-  completed = 0
   is_active = False
 
   total_submitted = 0
@@ -118,7 +117,6 @@ def _current_ingest(queue: Optional[Dict[str, Any]] = None) -> Optional[Dict[str
   for line in lines:
     match = _INGEST_FINISHED.search(line)
     if match:
-      completed += 1
       total_submitted += int(match.group(3).replace(",", ""))
       done_labels.add("%s.%s" % (match.group(1), match.group(2)))
       continue
@@ -164,7 +162,11 @@ def _current_ingest(queue: Optional[Dict[str, Any]] = None) -> Optional[Dict[str
     planned = None
 
   planned_cnt = len(planned) if isinstance(planned, list) else None
-  if planned_cnt and completed >= planned_cnt:
+  # Files done in this run: ingested, or skipped because a previous run had
+  # already finished them. After an interruption the restart skips those, and
+  # counting only ingested ones made a resumed run read "file 1 of 7".
+  files_done = len(done_labels & set(planned)) if isinstance(planned, list) else len(done_labels)
+  if planned_cnt and files_done >= planned_cnt:
     is_active = False
 
   active_archive = current_archive or archive
@@ -193,7 +195,7 @@ def _current_ingest(queue: Optional[Dict[str, Any]] = None) -> Optional[Dict[str
     # of true row progress, converging to exactly 100% at the end.
     "file_percent": file_percent if is_active else None,
     "waiting_for_queue": waiting if is_active else False,
-    "files_completed": completed,
+    "files_completed": files_done,
     # Size-weighted progress through this run and the time remaining at its
     # average rate so far. None until the run plan carries file sizes (runs
     # started before it did) or there is enough history to extrapolate from.
