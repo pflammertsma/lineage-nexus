@@ -42,11 +42,11 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
               <h3 className="text-base font-bold text-primary flex items-center gap-2">
                 <span>Indexing History</span>
                 <span className="px-2 py-0.5 rounded-full bg-muted border border-border text-xs font-semibold text-secondary">
-                  {recentBatches.length} batch{recentBatches.length === 1 ? '' : 'es'}
+                  {recentBatches.length}
                 </span>
               </h3>
               <p className="text-xs text-secondary/80">
-                Log of all completed archival ingestion & engine indexing batches
+                What the search engine has indexed recently
               </p>
             </div>
           </div>
@@ -83,7 +83,7 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
                         ) : (
                           <CheckCircle2 size={15} className="text-green-500 shrink-0" />
                         )}
-                        <span>Batch {b.uid}</span>
+                        <span>{stamp(b.finished_at || b.started_at)}</span>
                       </div>
 
                       {b.archive && (
@@ -152,7 +152,7 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
                   {isFailed && (b.error_message || b.error_code) && (
                     <div className="p-2.5 rounded-lg bg-red-950/20 border border-red-500/20 text-xs">
                       <span className="text-red-400 font-bold mr-2">{b.error_code || 'Error'}:</span>
-                      <span className="text-primary/90">{b.error_message || 'Batch encountered execution errors.'}</span>
+                      <span className="text-primary/90">{b.error_message || 'Indexing failed.'}</span>
                     </div>
                   )}
                 </div>
@@ -161,7 +161,7 @@ export const IndexingHistory = ({ isOpen, onClose, recentBatches = [], onOpenTel
           ) : (
             <div className="py-12 text-center text-secondary">
               <History size={24} className="mx-auto mb-2 text-secondary/40" />
-              <p className="text-sm font-medium">No completed batches recorded yet.</p>
+              <p className="text-sm font-medium">Nothing indexed yet.</p>
             </div>
           )}
         </div>

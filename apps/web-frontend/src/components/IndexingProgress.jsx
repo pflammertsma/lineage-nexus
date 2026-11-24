@@ -132,7 +132,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           type: 'success',
           text: cancelMode === 'now'
             ? 'Indexing cancelled.'
-            : 'Waiting batches dropped; the batch in progress finishes.',
+            : 'Waiting records dropped; the records in progress finish.',
         });
       }
       setConfirmCancelOpen(false);
@@ -266,7 +266,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         <div className="p-3 rounded-lg mb-4 text-xs flex items-start justify-between gap-2 border bg-green-500/10 border-green-500/30 text-green-400">
           <span>
             Cancelled {getArchiveName(String(lastCancel.code).split('.')[0])}
-            {lastCancel.mode === 'after_batch' ? ' after its batch' : ''}.
+            {lastCancel.mode === 'after_batch' ? ', after the records in progress' : ''}.
             {' '}{lastCancel.files_kept?.length
               ? `Kept: ${lastCancel.files_kept.map(fileName).join(', ')}.`
               : 'No file was finished.'}
@@ -312,7 +312,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           <Button
             onClick={() => setShowBatchesModal(true)}
             icon={History}
-            title="Every indexing batch the search engine has completed"
+            title="What the search engine has indexed recently"
           >
             History
           </Button>
@@ -371,7 +371,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             <p className="mt-2 text-xs text-amber-500 flex items-center gap-1.5">
               <Loader2 size={12} className="animate-spin shrink-0" />
               {cancelPending.mode === 'after_batch'
-                ? `Cancelling: the engine finishes its current batch${Number.isFinite(batchEta) && batchEta > 0 ? `, about ${formatEstimate(batchEta)}` : ''}, then this archive stops.`
+                ? `Cancelling: the search engine finishes the records in progress${Number.isFinite(batchEta) && batchEta > 0 ? `, about ${formatEstimate(batchEta)}` : ''}, then this archive stops.`
                 : 'Cancelling now.'}
             </p>
           )}
@@ -416,7 +416,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
         )}
         {busy && (queue.enqueued || 0) > 0 && (
           <p className="mt-2 text-xs text-secondary">
-            {queue.enqueued.toLocaleString()} more task{queue.enqueued === 1 ? '' : 's'} waiting after this batch
+            More records are waiting after these
           </p>
         )}
         </div>
@@ -588,7 +588,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             <dd className="text-primary tabular-nums">{(indexing.documents ?? 0).toLocaleString()}</dd>
           </div>
           <div>
-            <dt className="text-secondary/70" title="Submissions of up to 10,000 records in the search engine, being processed or waiting. A batch's tasks all finish together.">Engine tasks pending</dt>
+            <dt className="text-secondary/70" title="Submissions of up to 10,000 records in the search engine, being processed or waiting.">Engine tasks pending</dt>
             <dd className="text-primary tabular-nums">
               {pending.toLocaleString()}
               {(queue.enqueued || 0) > 0 && (
@@ -614,14 +614,10 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           <div className="mt-4 rounded-lg border border-border/60 bg-muted/30 p-3 text-xs">
             <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
               <span className="text-primary font-medium">
-                Engine batch {batch.uid}
-                {batch.archive ? ` · ${getArchiveName(batch.archive)}` : ''}
+                Indexing{batch.archive ? ` ${getArchiveName(batch.archive)}` : ''}
               </span>
               <span className="text-secondary tabular-nums">
-                {batch.documents?.toLocaleString()} records · {formatDuration(batch.elapsed_seconds)}
-                {batch.eta_seconds != null && ` · about ${formatEstimate(batch.eta_seconds)} left`}
-                {batch.overdue && ' · longer than usual'}
-                {' · '}{(batch.virtual_progress_pct ?? batch.progress_percent ?? 0).toFixed(0)}%
+                {batch.documents?.toLocaleString()} records · running {formatDuration(batch.elapsed_seconds)}
               </span>
             </div>
             {batch.steps?.length > 0 && (
@@ -687,10 +683,10 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                   {[
                     {
                       value: 'after_batch',
-                      title: 'After the current batch',
+                      title: 'After the records in progress',
                       eta: Number.isFinite(batchEta) && batchEta > 0 ? `about ${formatEstimate(batchEta)}` : null,
                       detail: rawBatch
-                        ? `The engine finishes the batch it is working on${Number.isFinite(batchRecords) ? ` (${batchRecords.toLocaleString()} records)` : ''}, so that work is kept.`
+                        ? `The search engine finishes the ${Number.isFinite(batchRecords) ? `${batchRecords.toLocaleString()} ` : ''}records it is working on, so that work is kept.`
                         : 'Nothing is being processed right now, so this stops straight away.',
                     },
                     {
@@ -698,7 +694,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                       title: 'Immediately',
                       eta: null,
                       detail: rawBatch
-                        ? `The batch in progress${Number.isFinite(batchRecords) ? ` (${batchRecords.toLocaleString()} records)` : ''} is dropped as well.`
+                        ? `The ${Number.isFinite(batchRecords) ? `${batchRecords.toLocaleString()} ` : ''}records in progress are dropped as well.`
                         : 'Stops straight away.',
                     },
                   ].map((option) => (
