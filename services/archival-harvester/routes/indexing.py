@@ -21,11 +21,11 @@ logger = logging.getLogger("indexing")
 #   1  samples only; no index size, no completion rows
 #   2  adds schema_version, event, archive, kind, index_documents,
 #      and a per-batch completion row carrying the engine duration
-TELEMETRY_SCHEMA_VERSION = 2
+TELEMETRY_SCHEMA_VERSION = 3
 from metrics import _get_disk_io_rates, _metrics, _metrics_30d, _metrics_daily
 from telemetry import batch_telemetry, save_batch_telemetry, _meili_get, _elapsed_since, synthesize_past_batch_samples
 from eta_engine import calculate_virtual_progress, compute_phase_weighted_eta
-from eta_engine import EtaEngine
+from eta_engine import EtaEngine, history_eta
 
 router = APIRouter()
 global_eta_engine = EtaEngine()
@@ -550,9 +550,22 @@ def admin_indexing():
     elapsed = current.get("elapsed_seconds") or 0
 
     smoothed_eta, naive_eta = global_eta_engine.compute_phase_weighted_eta(b_uid, current, elapsed)
+    # The estimate shown: recent batches' durations, split by step (see
+    # eta_engine.history_eta for the backtest). The phase-weight model stays as
+    # a fallback before any batch has finished, and in telemetry for comparison.
+    steps_now = current.get("steps") or []
+    step_now = steps_now[-1].get("step") if steps_now else None
+    from_history = history_eta(batch_telemetry, b_uid, step_now, elapsed) if elapsed else None
+    if from_history is not None:
+      eta_seconds = from_history
+      virtual_pct = round(100.0 * elapsed / max(1.0, elapsed + from_history), 2)
+    else:
+      eta_seconds = smoothed_eta
     current["virtual_percentage"] = virtual_pct
+    current["virtual_progress_pct"] = virtual_pct
+    current["progress_percent"] = virtual_pct
+    current["eta_seconds"] = eta_seconds
     current["naive_eta_seconds"] = naive_eta
-    eta_seconds = smoothed_eta
     naive_eta_seconds = naive_eta
 
     if current.get("documents"):
@@ -611,7 +624,11 @@ def admin_indexing():
       "raw_progress_pct": raw_pct,
       "virtual_progress_pct": virtual_pct,
       "elapsed_seconds": elapsed,
-      "eta_seconds": smoothed_eta,
+      # v3: the estimate shown, from recent batch history when there is
+      # any. The phase-weight model's is kept beside it for comparison.
+      "eta_seconds": eta_seconds,
+      "eta_model": "history" if from_history is not None else "phase_weights",
+      "phase_weight_eta_seconds": smoothed_eta,
       "naive_eta_seconds": naive_eta,
       "cpu_percent": psutil.cpu_percent(interval=None),
       "iowait_percent": iowait_pct,

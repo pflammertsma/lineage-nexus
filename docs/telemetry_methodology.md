@@ -61,6 +61,22 @@ And adds **one `event: "complete"` row per batch**, written once, carrying
 Meilisearch's own `duration` alongside `documents`, `status`, `started_at` and
 `finished_at`. Duration is now read, not reconstructed.
 
+### v3 — from 2026-11-24
+
+`eta_seconds` is now the history-based estimate shown in the admin panel
+(`eta_engine.history_eta`): the median duration of the last 3 finished
+batches, split across steps by their median share, minus time spent. It
+replaced the fixed phase weights after a backtest over 2,449 samples (mean
+error 20.7 → 8.9 min, median 14.1 → 4.0). Samples add:
+
+| field | why |
+|---|---|
+| `eta_model` | `history`, or `phase_weights` before any batch has finished |
+| `phase_weight_eta_seconds` | the old model's estimate, to keep comparing |
+
+`virtual_progress_pct` is now elapsed / (elapsed + `eta_seconds`) when the
+history model applies.
+
 ---
 
 ## Metrics storage tiers

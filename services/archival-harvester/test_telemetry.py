@@ -81,7 +81,7 @@ for m in ("psutil", "fastapi", "meilisearch"):
 
 src = open(os.path.join(HERE, "routes", "indexing.py"), encoding="utf-8").read()
 version = int(re.search(r"TELEMETRY_SCHEMA_VERSION = (\d+)", src).group(1))
-check("schema version is declared", version, 2)
+check("schema version is declared", version, 3)
 
 for field in ("schema_version", "event", "archive", "kind", "index_documents"):
     check("sample carries %-16s" % field, ('"%s":' % field) in src, True)

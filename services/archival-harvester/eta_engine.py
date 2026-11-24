@@ -150,3 +150,97 @@ if __name__ == "__main__":
     simulate_telemetry_file(sys.argv[1])
   else:
     print("Usage: python eta_engine.py <path_to_telemetry.json>")
+
+
+# --- history-based estimate (the one the dashboard shows) --------------------
+#
+# Backtested on every sample of every finished batch with telemetry (2,449
+# samples, batches 408-665, 2026-11-24):
+#
+#   method                                    mean error  median  within 25%
+#   phase weights above (EtaEngine)               20.7 min  14.1 min     17%
+#   median of the last 3 batch durations           8.4       5.2         45%
+#   per-step durations of the last 3 batches       9.2       4.2         53%
+#   last 3 durations, split by step shares         8.9       4.0         53%  <- this
+#   same, scaled by this batch's pace so far      13.3       5.5         41%
+#
+# Batch length barely depends on its size (42k and 160k records took 47 and
+# 90 minutes): most of it is rewriting the whole index. It does move in
+# regimes — 14 minutes for batches 637-661, 80-95 from 662 — so recent
+# batches predict the next far better than fixed step weights. The step
+# shares place a batch within that length; post-processing words alone is
+# 30-65% of it, and the fixed weights put 75% done at its start.
+
+STEP_ORDER = ["payload", "document", "post-processing facets", "post-processing words", "finalizing"]
+HISTORY_BATCHES = 3
+MIN_SAMPLES_FOR_STEPS = 5
+
+
+def _iso_seconds(value) -> Optional[float]:
+  try:
+    text = str(value)
+    return float(text[2:-1]) if text.startswith("PT") and text.endswith("S") else None
+  except ValueError:
+    return None
+
+
+def _step_starts(samples: List[Dict[str, Any]]) -> Dict[str, float]:
+  starts: Dict[str, float] = {}
+  for s in sorted(samples, key=lambda s: s.get("elapsed_seconds") or 0):
+    if s.get("step"):
+      starts.setdefault(s["step"], s.get("elapsed_seconds") or 0)
+  return starts
+
+
+def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float) -> Optional[int]:
+  """
+  Seconds left in the batch being processed, from recent finished batches:
+  the median of their durations, split across steps by their median share of
+  it, minus what this batch has spent. None without any finished batch.
+  """
+  durations: Dict[Any, float] = {}
+  samples: Dict[Any, List[Dict[str, Any]]] = {}
+  for row in telemetry:
+    uid = row.get("batch_uid")
+    if row.get("event") == "complete":
+      seconds = _iso_seconds(row.get("duration"))
+      if seconds and seconds > 30:  # not settings-only batches
+        durations[uid] = seconds
+    elif row.get("event", "sample") == "sample":
+      samples.setdefault(uid, []).append(row)
+
+  def before(uid):
+    try:
+      return uid < batch_uid
+    except TypeError:
+      return False
+
+  prior = sorted(u for u in durations if before(u))[-HISTORY_BATCHES:]
+  if not prior:
+    return None
+  total = sorted(durations[u] for u in prior)[len(prior) // 2]
+
+  # Step shares, from the most recent finished batches that have samples.
+  shares: Dict[str, List[float]] = {}
+  with_steps = [u for u in sorted(durations) if before(u) and len(samples.get(u, [])) >= MIN_SAMPLES_FOR_STEPS]
+  for uid in with_steps[-HISTORY_BATCHES:]:
+    starts = sorted(_step_starts(samples[uid]).items(), key=lambda kv: kv[1])
+    spent: Dict[str, float] = {}
+    for i, (name, start) in enumerate(starts):
+      end = starts[i + 1][1] if i + 1 < len(starts) else durations[uid]
+      spent[name] = max(0.0, end - start)
+    if starts:
+      spent[starts[0][0]] += starts[0][1]  # before the first sample
+    for name in STEP_ORDER:
+      shares.setdefault(name, []).append(spent.get(name, 0.0) / durations[uid])
+
+  if not shares or step not in STEP_ORDER:
+    return int(max(total - elapsed, 0.05 * total))
+
+  share = {name: sorted(v)[len(v) // 2] for name, v in shares.items()}
+  own = _step_starts(samples.get(batch_uid, []))
+  in_step = elapsed - own.get(step, elapsed)
+  current = share.get(step, 0.0) * total
+  left_here = max(current - in_step, 0.1 * current, 30.0)
+  later = STEP_ORDER[STEP_ORDER.index(step) + 1:]
+  return int(left_here + sum(share.get(name, 0.0) * total for name in later))

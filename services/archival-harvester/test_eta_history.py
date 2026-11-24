@@ -1,0 +1,54 @@
+# -*- coding: utf-8 -*-
+"""The history-based batch ETA (eta_engine.history_eta)."""
+import os, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from eta_engine import history_eta
+
+fails = []
+def check(label, got, want):
+    if got != want: fails.append("%s: got %r want %r" % (label, got, want))
+    else: print("  OK   %s" % label)
+
+
+def batch(uid, minutes_per_step, total_minutes=None):
+    """Samples every minute through document, facets and words, then a complete row."""
+    rows, t = [], 0
+    for step, minutes in zip(("document", "post-processing facets", "post-processing words"), minutes_per_step):
+        for _ in range(minutes):
+            rows.append({"event": "sample", "batch_uid": uid, "step": step, "elapsed_seconds": t * 60})
+            t += 1
+    total = (total_minutes or t) * 60
+    rows.append({"event": "complete", "batch_uid": uid, "duration": "PT%dS" % total})
+    return rows
+
+
+history = batch(1, (10, 20, 30)) + batch(2, (10, 20, 30)) + batch(3, (10, 20, 30))
+
+check("no finished batch: no estimate", history_eta([], 4, "document", 60), None)
+
+# Each step is 1/6, 2/6 and 3/6 of a 60-minute batch.
+now = [{"event": "sample", "batch_uid": 4, "step": "document", "elapsed_seconds": 0}]
+check("5 min into a 60 min batch: 55 left", history_eta(history + now, 4, "document", 300), 55 * 60)
+
+now += [{"event": "sample", "batch_uid": 4, "step": "post-processing words", "elapsed_seconds": 30 * 60}]
+check("10 min into its last 30 min step: 20 left", history_eta(history + now, 4, "post-processing words", 40 * 60), 20 * 60)
+
+check("overrunning a step never reaches zero", history_eta(history + now, 4, "post-processing words", 90 * 60) > 0, True)
+
+check("an unknown step falls back to the whole-batch estimate",
+      history_eta(history, 4, "settings", 600), 50 * 60)
+
+# Only the 3 most recent batches count: an old regime does not linger.
+slow = batch(10, (20, 40, 60)) + batch(11, (20, 40, 60)) + batch(12, (20, 40, 60))
+check("recent batches outweigh older ones", history_eta(history + slow, 13, "document", 0), 120 * 60)
+
+check("settings-only batches (seconds long) are ignored",
+      history_eta(history + [{"event": "complete", "batch_uid": 3.5, "duration": "PT0.2S"}], 4, "document", 0), 60 * 60)
+
+if fails:
+    print("\nFAILURES:")
+    for f in fails: print("  " + f)
+    sys.exit(1)
+print("\nALL ETA HISTORY TESTS PASSED")
