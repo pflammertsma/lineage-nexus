@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Layers, Loader2, AlertTriangle, CheckCircle2, XCircle, Trash2, History, ChevronRight, X, RefreshCw } from 'lucide-react';
 import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
 import { kindName } from '../corpusColors';
-import { formatDuration, formatAgo } from '../utils/formatters';
+import { formatDuration, formatAgo, formatEstimate } from '../utils/formatters';
 import IndexingHistory from './IndexingHistory';
 import Button from './Button';
 
@@ -335,7 +335,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               <p className="text-[10px] uppercase tracking-widest text-secondary/70 mb-1">Time left</p>
               <p className="font-serif text-2xl text-primary leading-tight">
                 {Number.isFinite(etaSeconds) && etaSeconds > 0
-                  ? `~${formatDuration(etaSeconds)}`
+                  ? formatEstimate(etaSeconds)
                   : weighted || finishing
                     ? <span className="text-secondary text-base">estimating…</span>
                     : (
@@ -371,7 +371,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             <p className="mt-2 text-xs text-amber-500 flex items-center gap-1.5">
               <Loader2 size={12} className="animate-spin shrink-0" />
               {cancelPending.mode === 'after_batch'
-                ? `Cancelling: the engine finishes its current batch${Number.isFinite(batchEta) && batchEta > 0 ? `, about ${formatDuration(batchEta)}` : ''}, then this archive stops.`
+                ? `Cancelling: the engine finishes its current batch${Number.isFinite(batchEta) && batchEta > 0 ? `, about ${formatEstimate(batchEta)}` : ''}, then this archive stops.`
                 : 'Cancelling now.'}
             </p>
           )}
@@ -384,7 +384,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               <span className="text-primary">
                 Search engine is indexing
                 {Number.isFinite(indexing.eta_seconds) && indexing.eta_seconds > 0
-                  ? ` — about ${formatDuration(indexing.eta_seconds)} left`
+                  ? ` — about ${formatEstimate(indexing.eta_seconds)} left`
                   : ''}
               </span>
             </>
@@ -590,7 +590,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
               </span>
               <span className="text-secondary tabular-nums">
                 {batch.documents?.toLocaleString()} records · {formatDuration(batch.elapsed_seconds)}
-                {batch.eta_seconds != null && ` · ~${formatDuration(batch.eta_seconds)} left`}
+                {batch.eta_seconds != null && ` · about ${formatEstimate(batch.eta_seconds)} left`}
                 {' · '}{(batch.virtual_progress_pct ?? batch.progress_percent ?? 0).toFixed(0)}%
               </span>
             </div>
@@ -658,7 +658,7 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
                     {
                       value: 'after_batch',
                       title: 'After the current batch',
-                      eta: Number.isFinite(batchEta) && batchEta > 0 ? `about ${formatDuration(batchEta)}` : null,
+                      eta: Number.isFinite(batchEta) && batchEta > 0 ? `about ${formatEstimate(batchEta)}` : null,
                       detail: rawBatch
                         ? `The engine finishes the batch it is working on${Number.isFinite(batchRecords) ? ` (${batchRecords.toLocaleString()} records)` : ''}, so that work is kept.`
                         : 'Nothing is being processed right now, so this stops straight away.',

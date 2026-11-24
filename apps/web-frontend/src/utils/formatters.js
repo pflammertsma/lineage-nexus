@@ -17,6 +17,28 @@ export function formatDuration(seconds) {
 }
 
 /**
+ * A time estimate, rounded as far as it deserves: "6 minutes", "1 hour 20
+ * minutes", "14 hours", "3 days". Estimates are off by minutes at best, so
+ * seconds would only suggest a precision they do not have.
+ */
+export function formatEstimate(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'}`;
+  if (seconds < 90) return 'a minute';
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return plural(minutes, 'minute');
+  if (minutes < 10 * 60) {
+    const rounded = Math.round(minutes / 10) * 10; // to the nearest 10 minutes
+    const h = Math.floor(rounded / 60);
+    const m = rounded % 60;
+    return m ? `${plural(h, 'hour')} ${plural(m, 'minute')}` : plural(h, 'hour');
+  }
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return plural(hours, 'hour');
+  return plural(Math.round(hours / 24), 'day');
+}
+
+/**
  * Formats a timestamp into relative time (e.g. 'Just now', '5m ago', '2h ago', '3d ago').
  */
 export function formatAgo(timestamp) {
