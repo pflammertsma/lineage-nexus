@@ -53,6 +53,56 @@ check("settings-only batches (seconds long) are ignored",
 check("a batch is expected to take the median of the last 3", history_expected_seconds(history, 4), 60 * 60)
 check("with no history, nothing is expected", history_expected_seconds([], 4), None)
 
+# --- v1.58: a fourth level of progress, and no hyphen in the stage's name ------
+def nested(stage, detail):
+    return [{"step": "processing tasks"}, {"step": "indexing"}, {"step": stage}, {"step": detail}]
+
+
+def batch58(uid, minutes):
+    """A batch as v1.58 reports it: the deepest name in `step`, the stage third in `steps`."""
+    rows, t = [], 0
+    stages = (("extracting words", "document"), ("post processing facets", "strings bulk"),
+              ("post processing words", "word prefix docids"))
+    for (stage, detail), n in zip(stages, minutes):
+        for _ in range(n):
+            rows.append({"event": "sample", "batch_uid": uid, "step": detail, "elapsed_seconds": t * 60,
+                         "steps": nested(stage, detail)})
+            t += 1
+    rows.append({"event": "complete", "batch_uid": uid, "duration": "PT%dS" % (t * 60),
+                 "documents": 1000, "types": ["documentAdditionOrUpdate"]})
+    return rows
+
+
+h58 = batch58(21, (10, 20, 30)) + batch58(22, (10, 20, 30)) + batch58(23, (10, 20, 30))
+# This batch reached its last stage at 20 minutes, not the usual 30. Only the
+# stage says so: the whole-batch fallback would answer 35 minutes.
+early = [{"event": "sample", "batch_uid": 24, "step": "word prefix docids", "elapsed_seconds": 20 * 60,
+          "steps": nested("post processing words", "word prefix docids")}]
+check("v1.58: the stage is the third level, not the deepest name",
+      history_eta(h58 + early, 24, "word prefix position docids", 25 * 60,
+                  nested("post processing words", "word prefix position docids")), 25 * 60)
+check("a v1.12 history places a v1.58 batch (the hyphen went)",
+      history_eta(history + [dict(early[0], batch_uid=4)], 4, "word prefix position docids", 25 * 60,
+                  nested("post processing words", "word prefix position docids")), 25 * 60)
+check("a stage the history never showed falls back to the whole batch",
+      history_eta(h58, 24, "document", 600, nested("using experimental indexer", "document")), 50 * 60)
+
+# --- batches that index no records ------------------------------------------------
+quick = [{"event": "complete", "batch_uid": 23.5, "duration": "PT200S", "documents": None, "types": ["settingsUpdate"]},
+         {"event": "complete", "batch_uid": 23.6, "duration": "PT200S", "documents": None, "types": ["taskDeletion"]}]
+check("batches without records are not history", history_expected_seconds(h58 + quick, 24), 60 * 60)
+deletion = [{"event": "complete", "batch_uid": 23.5, "duration": "PT4000S", "documents": None, "types": ["documentDeletion"]}]
+check("nor is a long deletion, and it does not start history again", history_expected_seconds(h58 + deletion, 24), 60 * 60)
+
+rebuild = [{"event": "complete", "batch_uid": 23.5, "duration": "PT30000S", "documents": None, "types": ["settingsUpdate"]}]
+check("after a settings change that rebuilt the index, earlier batches predict nothing",
+      (history_expected_seconds(h58 + rebuild, 24), history_eta(h58 + rebuild, 24, "document", 60)), (None, None))
+check("history starts again with the first batch after it",
+      history_expected_seconds(h58 + rebuild + batch58(24, (2, 3, 5)), 25), 10 * 60)
+upgrade = [{"event": "complete", "batch_uid": 23.5, "duration": "PT414S", "documents": None}]
+check("the same for an upgrade recorded before batch types were",
+      history_expected_seconds(h58 + upgrade, 24), None)
+
 if fails:
     print("\nFAILURES:")
     for f in fails: print("  " + f)

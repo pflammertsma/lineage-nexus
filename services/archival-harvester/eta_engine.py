@@ -170,10 +170,20 @@ if __name__ == "__main__":
 # batches predict the next far better than fixed step weights. The step
 # shares place a batch within that length; post-processing words alone is
 # 30-65% of it, and the fixed weights put 75% done at its start.
+#
+# Replayed again on 2026-11-26 over the v1.58 batches 673-675 (516 samples):
+# 16.3 minutes mean error reading the deepest step name, as the caller did
+# after the upgrade, and 6.3 reading the stage (stage_name below). The v1.12
+# batches score the same either way.
 
-STEP_ORDER = ["payload", "document", "post-processing facets", "post-processing words", "finalizing"]
 HISTORY_BATCHES = 3
 MIN_SAMPLES_FOR_STEPS = 5
+# An engine upgrade, or a settings change that passes over every record, changes
+# how long the batches after it take (turning prefix search off removed the
+# step that was 85% of a batch). Batches from before one predict nothing, so
+# history starts again after it. Shorter ones are routine settings updates.
+RESET_SECONDS = 300
+RESET_TYPES = ("settingsUpdate", "upgradeDatabase")
 
 
 def _iso_seconds(value) -> Optional[float]:
@@ -184,85 +194,127 @@ def _iso_seconds(value) -> Optional[float]:
     return None
 
 
-def _step_starts(samples: List[Dict[str, Any]]) -> Dict[str, float]:
+def stage_name(steps, fallback=None) -> Optional[str]:
+  """
+  The stage of a batch a sample was taken in, spelled the same whichever
+  engine version reported it.
+
+  The engine nests its progress: tasks > indexing > stage > detail. v1.12
+  called a stage "post-processing words"; v1.58 calls it "post processing
+  words" and reports a fourth level below it ("word prefix docids"). A
+  sample's `step` is the deepest name, which after the upgrade matched nothing
+  in the history and left 99% of estimates on the whole-batch fallback. The
+  third level is the one that recurs from batch to batch.
+  """
+  name = None
+  if steps and len(steps) > 2:
+    name = steps[2].get("step") or steps[2].get("currentStep")
+  name = name or fallback
+  return str(name).lower().replace("-", " ").strip() if name else None
+
+
+def _stage_starts(samples: List[Dict[str, Any]]) -> Dict[str, float]:
   starts: Dict[str, float] = {}
   for s in sorted(samples, key=lambda s: s.get("elapsed_seconds") or 0):
-    if s.get("step"):
-      starts.setdefault(s["step"], s.get("elapsed_seconds") or 0)
+    name = stage_name(s.get("steps"), s.get("step"))
+    if name:
+      starts.setdefault(name, s.get("elapsed_seconds") or 0)
   return starts
 
 
-def history_expected_seconds(telemetry, batch_uid: Any) -> Optional[float]:
-  """How long a batch is expected to take: the median of the last finished ones."""
-  durations = {}
-  for row in telemetry:
-    if row.get("event") == "complete":
-      seconds = _iso_seconds(row.get("duration"))
-      if seconds and seconds > 30:
-        durations[row.get("batch_uid")] = seconds
-  try:
-    prior = sorted(u for u in durations if u < batch_uid)[-HISTORY_BATCHES:]
-  except TypeError:
-    return None
-  return sorted(durations[u] for u in prior)[len(prior) // 2] if prior else None
-
-
-def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float) -> Optional[int]:
+def _history(telemetry, batch_uid: Any):
   """
-  Seconds left in the batch being processed, from recent finished batches:
-  the median of their durations, split across steps by their median share of
-  it, minus what this batch has spent. None without any finished batch; 0
-  once the batch has outrun the usual length of a whole batch.
+  What recent batches say about this one: ({uid: seconds} for the finished
+  batches of records that still predict it, {uid: [samples]} for every batch).
   """
   durations: Dict[Any, float] = {}
   samples: Dict[Any, List[Dict[str, Any]]] = {}
+  resets = []
   for row in telemetry:
     uid = row.get("batch_uid")
     if row.get("event") == "complete":
       seconds = _iso_seconds(row.get("duration"))
-      if seconds and seconds > 30:  # not settings-only batches
+      try:
+        earlier = uid < batch_uid
+      except TypeError:
+        earlier = False
+      if not seconds or not earlier:
+        continue
+      # A batch that indexed no records (an upgrade, a settings change) says
+      # nothing about how long a batch of records takes. Rows written before
+      # `types` was recorded are told apart by their empty record count.
+      no_records = "documents" in row and not row["documents"]
+      types = row.get("types")
+      rebuilt = any(t in RESET_TYPES for t in types) if types else no_records
+      if rebuilt and seconds >= RESET_SECONDS:
+        resets.append(uid)
+      if no_records:
+        continue
+      if seconds > 30:  # not settings-only batches
         durations[uid] = seconds
     elif row.get("event", "sample") == "sample":
       samples.setdefault(uid, []).append(row)
+  if resets:
+    durations = {u: v for u, v in durations.items() if u > max(resets)}
+  return durations, samples
 
-  def before(uid):
-    try:
-      return uid < batch_uid
-    except TypeError:
-      return False
 
-  prior = sorted(u for u in durations if before(u))[-HISTORY_BATCHES:]
+def _median(values: List[float]) -> float:
+  return sorted(values)[len(values) // 2]
+
+
+def history_expected_seconds(telemetry, batch_uid: Any) -> Optional[float]:
+  """How long a batch is expected to take: the median of the last finished ones."""
+  durations, _ = _history(telemetry, batch_uid)
+  prior = sorted(durations)[-HISTORY_BATCHES:]
+  return _median([durations[u] for u in prior]) if prior else None
+
+
+def history_eta(telemetry, batch_uid: Any, step: str, elapsed: float, steps=None) -> Optional[int]:
+  """
+  Seconds left in the batch being processed, from recent finished batches:
+  the median of their durations, split across stages by their median share of
+  it, minus what this batch has spent. `steps` is the engine's nested progress
+  for the batch (see stage_name); `step` alone is enough for a caller that
+  already has the stage. None without any finished batch to go by; 0 once the
+  batch has outrun the usual length of a whole batch.
+  """
+  durations, samples = _history(telemetry, batch_uid)
+  prior = sorted(durations)[-HISTORY_BATCHES:]
   if not prior:
     return None
-  total = sorted(durations[u] for u in prior)[len(prior) // 2]
+  total = _median([durations[u] for u in prior])
+  stage = stage_name(steps, step)
 
-  # Step shares, from the most recent finished batches that have samples.
+  # Each stage's share of a batch and where in it the stage begins, from the
+  # most recent finished batches that have samples. The order of the stages
+  # comes from those batches too, so a new engine version needs no list here.
+  with_steps = [u for u in sorted(durations) if len(samples.get(u, [])) >= MIN_SAMPLES_FOR_STEPS][-HISTORY_BATCHES:]
   shares: Dict[str, List[float]] = {}
-  with_steps = [u for u in sorted(durations) if before(u) and len(samples.get(u, [])) >= MIN_SAMPLES_FOR_STEPS]
-  for uid in with_steps[-HISTORY_BATCHES:]:
-    starts = sorted(_step_starts(samples[uid]).items(), key=lambda kv: kv[1])
-    spent: Dict[str, float] = {}
+  began: Dict[str, List[float]] = {}
+  for uid in with_steps:
+    starts = sorted(_stage_starts(samples[uid]).items(), key=lambda kv: kv[1])
     for i, (name, start) in enumerate(starts):
       end = starts[i + 1][1] if i + 1 < len(starts) else durations[uid]
-      spent[name] = max(0.0, end - start)
-    if starts:
-      spent[starts[0][0]] += starts[0][1]  # before the first sample
-    for name in STEP_ORDER:
-      shares.setdefault(name, []).append(spent.get(name, 0.0) / durations[uid])
+      spent = max(0.0, end - start) + (start if i == 0 else 0.0)  # and before the first sample
+      shares.setdefault(name, []).append(spent / durations[uid])
+      began.setdefault(name, []).append(start / durations[uid])
 
-  if not shares or step not in STEP_ORDER:
+  if stage not in shares:
     return int(max(0.0, total - elapsed))
 
-  share = {name: sorted(v)[len(v) // 2] for name, v in shares.items()}
-  own = _step_starts(samples.get(batch_uid, []))
-  in_step = elapsed - own.get(step, elapsed)
-  current = share.get(step, 0.0) * total
+  # A stage a batch never showed took none of it.
+  share = {name: _median(v + [0.0] * (len(with_steps) - len(v))) for name, v in shares.items()}
+  order = {name: _median(v) for name, v in began.items()}
+  own = _stage_starts(samples.get(batch_uid, []))
+  in_step = elapsed - own.get(stage, elapsed)
+  current = share[stage] * total
   if in_step > current:
-    # This step has run past its usual length, so its history no longer says
+    # This stage has run past its usual length, so its history no longer says
     # when it ends. Count down to a whole batch's usual length instead, so the
     # estimate keeps moving; a floor here used to freeze it for half an hour.
     # 0 means past even that: overdue, with nothing honest left to estimate.
     return int(max(0.0, total - elapsed))
   left_here = max(current - in_step, 30.0)
-  later = STEP_ORDER[STEP_ORDER.index(step) + 1:]
-  return int(left_here + sum(share.get(name, 0.0) * total for name in later))
+  later = [name for name in share if order[name] > order[stage]]
+  return int(left_here + sum(share[name] * total for name in later))

@@ -507,6 +507,9 @@ def admin_indexing():
           "error_code": err.get("code"),
           "error_message": err.get("message"),
           "tasks": batch_stats.get("totalNbTasks"),
+          # What the batch did (documentAdditionOrUpdate, settingsUpdate, ...):
+          # the estimate must not take an upgrade for a batch of records.
+          "types": sorted(batch_stats.get("types") or {}),
           "duration": batch.get("duration"),
           "started_at": batch.get("startedAt"),
           "finished_at": finished,
@@ -556,7 +559,7 @@ def admin_indexing():
     # a fallback before any batch has finished, and in telemetry for comparison.
     steps_now = current.get("steps") or []
     step_now = steps_now[-1].get("step") if steps_now else None
-    from_history = history_eta(batch_telemetry, b_uid, step_now, elapsed) if elapsed else None
+    from_history = history_eta(batch_telemetry, b_uid, step_now, elapsed, steps_now) if elapsed else None
     current["expected_seconds"] = history_expected_seconds(batch_telemetry, b_uid)
     # A long batch is not a stall. "No progress" is only worth raising once
     # the batch has outrun what recent batches took.
@@ -674,6 +677,7 @@ def admin_indexing():
           "kind": harvest_ctx.get("kind"),
           "status": b.get("status"),
           "tasks": b.get("tasks"),
+          "types": b.get("types"),
           "documents": b.get("documents"),
           "index_documents": documents,
           "duration": b.get("duration"),
