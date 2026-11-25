@@ -948,8 +948,8 @@ settings, used bytes per record, 2.81 kB in all):
     of those two). That step builds the prefix databases, 5% of the index.
     `prefixSearch: disabled` is therefore worth roughly a fivefold cut in batch
     time, at the cost to partial-name matching measured above.
-- [ ] Decide: turn prefix search off in place now, rather than waiting for the
-  rebuild. Measured on a sample (160,000 records, built in v1.12, upgraded to
+- [x] Turn prefix search off in place, rather than waiting for the rebuild.
+  Measured first on a sample (160,000 records, built in v1.12, upgraded to
   v1.58, then `prefixSearch: disabled` as the only change):
   - It works in place and the prefix databases are gone afterwards.
   - It is not a cheap delete: the engine passes every document through facet
@@ -961,6 +961,18 @@ settings, used bytes per record, 2.81 kB in all):
     after. The batch as a whole: 1.9 s to 1.35 s.
   - 83 of 153 queries return different records, none fail. Short names lose
     most: "Ven" 59,153 hits to 1,150, "Hes" 718 to 28.
+- Applied on production 2026-11-25 with `ops/reindex_settings.sh --when-idle`
+  (07:06 to 15:29 UTC, engine task 1857):
+  - **503 minutes for 37.6M records**, harvesting stopped, search up. 485 of
+    them were "extracting words"; the facet steps after it took 15.
+  - The prefix databases are gone. Used space 117.4 GB (121.6 GB before, with
+    1.1M fewer records).
+  - **The file grew 148.9 GB to 160.4 GB and free disk fell 51 GB to 38 GB.**
+    Slack is now 27%; only compaction on a second disk returns it.
+  - Record count unchanged, the index matches schema.py, searches answer.
+  - [ ] Batch time afterwards is unmeasured: the queue was empty when it
+    finished. The five batches before it ran 7,565-8,717 s, of which
+    6,271-7,377 s were "post processing words". Read the first batch after.
 - [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable
