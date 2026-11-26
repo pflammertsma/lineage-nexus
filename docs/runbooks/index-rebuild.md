@@ -27,10 +27,9 @@ freed space stays inside it. With the settings already in place there is nothing
 step 4 copies the index's files as they are (`clone.sh`, about an hour) instead of every record
 (`copy.sh`, days), and step 5's compaction is what makes the file smaller.
 
-Applying the settings in place would grow the index file to old plus new before it frees anything.
-There is not enough room for that. So the index is rebuilt on a **temporary** disk while
-production keeps serving search. Then the old index is replaced, and the temporary disk is
-deleted. Billing is per second, so the temporary disk costs a few dollars at most. A permanently
+A compacted copy needs room beside the original, which the main disk does not have. So it is made
+on a **temporary** disk while production keeps serving search. Then the old index is replaced,
+and the temporary disk is deleted. Billing is per second, so the temporary disk costs a few dollars at most. A permanently
 bigger disk would cost about $8.50 a month and could never shrink back.
 
 ## When
