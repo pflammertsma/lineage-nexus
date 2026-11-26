@@ -45,9 +45,9 @@ wait safely until the rebuild is done.
 
 ## What it costs
 
-- **Temporary disk:** 300 GB on Balanced performance, about $0.0425 per GB-month, billed per
-  second. That's about **$0.42 a day**. It is 300 GB, not 250, so that compaction has room: it
-  needs the index's size free a second time.
+- **Temporary disk:** 350 GB on Balanced performance, about $0.0425 per GB-month, billed per
+  second. That is about **$0.49 a day**. It has to hold the clone (166 GB) and, beside it, the
+  compacted copy (about 110 GB) at the same time.
 - **Duration, cloning:** a few hours in all, none of them measured yet: about half an hour to
   copy 160 GB, the compaction, and the swap.
 - **Duration, re-indexing with `copy.sh`:** the copy probably takes 1–4 days. It writes a fresh
@@ -103,7 +103,7 @@ Nothing needs deploying for the engine version: both engines run v1.58 (`meili_e
    - Name: `lineage-rebuild-temp`
    - Compartment: the server's
    - Availability domain: the server's (`EU-ZURICH-1-AD-1`)
-   - Size: **300 GB**
+   - Size: **350 GB**
    - Target volume performance: **Balanced**
    - Leave backups off.
 2. When it shows **Available**: **Compute → Instances →** the server **→ Attached block volumes**
