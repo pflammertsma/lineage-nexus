@@ -1,6 +1,8 @@
 # Runbook: rebuild the search index on a temporary disk
 
-**Status:** started 2026-11-26. Step 1 is done; waiting for the temporary disk (step 2).
+**Status:** not started. Step 1 is done, and the trimmed settings themselves are being applied
+in place instead (2026-11-26, no temporary disk). What this rebuild would still add is a smaller
+file: do it when the main disk fills up.
 **Last updated:** 2026-11-26.
 
 ## Why
