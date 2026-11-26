@@ -1,20 +1,23 @@
 # Runbook: rebuild the search index on a temporary disk
 
-**Status:** planned, not started. Do this when the main disk fills up.
-**Last updated:** 2026-11-24.
+**Status:** started 2026-11-26. Step 1 is done; waiting for the temporary disk (step 2).
+**Last updated:** 2026-11-26.
 
 ## Why
 
-The search index is nearly the whole disk: 139 GB of the server's 193 GB, at about 3.95 kB per
-record. It does not fit the full corpus of about 51.6 million records. Trimmed settings
-(branch `index-trim`: facet search off, prefix search off, 11 unused filter fields dropped;
-measured in `TODO.md` A2i) make it about 20% smaller. At that size the full corpus fits the
-free 200 GB disk.
+The search index is nearly the whole disk: a 160 GB file on the server's 193 GB, for 37.6
+million records, with 38 GB free. It does not fit the full corpus of about 51.6 million records.
+Trimmed settings (facet search off, prefix search off, 11 unused filter fields dropped; measured
+in `TODO.md` A2i) make it about 20% smaller, and a freshly built index carries none of the
+27% slack the old file has. Rebuilt and compacted, the same records should take about 105 GB.
 
-The rebuild is also the engine upgrade, from Meilisearch v1.12 to v1.58. On a sample both
-versions returned the same search results and the same index size (`TODO.md` A2j). v1.58 adds
-compaction, which makes the fresh index about a tenth smaller, and it reports per-step timings
-and per-database sizes that v1.12 cannot.
+Two things the rebuild was first meant to do are already done in place, and are no longer part
+of it (`TODO.md` A2j):
+
+- **The engine upgrade.** Production has run Meilisearch v1.58 since 2026-11-24. Both engines in
+  the rebuild are v1.58.
+- **Prefix search off.** Applied 2026-11-25. It took 8 hours and grew the file by 11 GB, which is
+  the reason the rest is not applied the same way.
 
 Applying the settings in place would grow the index file to old plus new before it frees anything.
 There is not enough room for that. So the index is rebuilt on a **temporary** disk while
@@ -30,14 +33,15 @@ paused: the disk is nearly full"*:
 - below 20 GB free, it starts no new archive;
 - below 8 GB free, it stops the one in progress, which stays queued.
 
-That warning is the cue to start. Queued archives wait safely until the rebuild is done.
+That warning is the cue to start; an empty harvest queue is as good a moment. Queued archives
+wait safely until the rebuild is done.
 
 ## What it costs
 
 - **Temporary disk:** 300 GB on Balanced performance, about $0.0425 per GB-month, billed per
   second. That's about **$0.42 a day**. It is 300 GB, not 250, so that compaction has room: it
   needs the index's size free a second time.
-- **Duration:** the copy probably takes 1–4 days. It writes a fresh index of roughly 40 million
+- **Duration:** the copy probably takes 1–4 days. It writes a fresh index of 37.6 million
   records, and it slows as the index grows. `status.sh` shows the real rate and time left after
   the first hour, and the cost so far at any time.
 - **Expected total:** $1–3.
@@ -78,13 +82,11 @@ That warning is the cue to start. Queued archives wait safely until the rebuild 
 2. Run `pnpm deploy:archival`.
 3. Run `pnpm deploy:harvester -- --when-idle`.
 
-The guard in `schema.apply_index_settings` holds the new settings back from the live index; the
-deploy logs *"Index settings differ from schema.py … not applied"*. The rebuild tools need the
-new schema in the harvester image.
+Done 2026-11-26. The guard in `schema.apply_index_settings` holds the new settings back from
+the live index; the deploy logs *"Index settings differ from schema.py … not applied"*. The
+rebuild tools need the new schema in the harvester image.
 
-Nothing needs deploying for the engine version. `meili_engine.sh` names the target (v1.58), and
-production always starts the version that wrote the index it has on disk. So `pnpm deploy:meili`
-keeps starting v1.12 until the swap, and v1.58 after it.
+Nothing needs deploying for the engine version: both engines run v1.58 (`meili_engine.sh`).
 
 ## 2. [you] Create and attach the temporary disk
 
@@ -178,15 +180,13 @@ bash /opt/archival-harvester/ops/rebuild/swap.sh --yes
 2. Stops the copy tool, the harvester, the rebuild engine and production search.
 3. **Deletes the old index.** This can't be undone.
 4. Copies the rebuilt index into `/opt/meili_data`.
-5. Starts production search **on v1.58**, in a new container, and checks it: record count,
-   settings, and that a search answers. The old v1.12 container is kept, stopped, until those
-   checks pass.
+5. Starts production search in a new container, and checks it: record count, settings, and
+   that a search answers. The old container is kept, stopped, until those checks pass.
 6. Starts the harvester again. The queue resumes.
 
-There is no way back to v1.12 after step 3: the old index is gone, and v1.12 cannot open the new
-one.
+There is no way back after step 3: the old index is gone.
 
-Search is offline for the copy, roughly 20–30 minutes for about 140 GB.
+Search is offline for the copy, roughly 15–25 minutes for about 105 GB.
 
 If anything fails after step 3, the verified index is still on the temporary disk, and
 `swap.sh --resume --yes` redoes the copy. `cleanup.sh` refuses to run while a swap is half done,
@@ -233,11 +233,11 @@ Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harveste
 
 ## Afterwards
 
-- **Engine:** production runs Meilisearch v1.58. Later upgrades are a separate job: a newer engine
+- **Engine:** still Meilisearch v1.58. A later upgrade is `ops/upgrade_engine.sh`: a newer engine
   needs `--upgrade-db` to open an older index, which `deploy_meili.sh` does not pass.
 - **Disk:** production runs the trimmed index: about 2.9 kB per record compacted, 3.2 kB if
   compaction was skipped. It grows slack back as records are added.
-- **Free space:** with about 43 million records, roughly 50–60 GB is free, which is room for the
+- **Free space:** with 37.6 million records, roughly 80 GB should be free, which is room for the
   rest of the corpus.
 - **The disk guard keeps watching.** If the main disk fills up again, the remaining options are:
   - a larger permanent disk;

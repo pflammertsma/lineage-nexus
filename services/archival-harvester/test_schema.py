@@ -72,7 +72,8 @@ r3 = row(EVENT_TYPE="Notarieel", PR_NAME_GN="Douwe", PR_NAME_SURN="Hoekstra",
          PR_RELATIONTYPE="other:Verkoper")
 doc3 = transform(r3, "arg", "not", ["PR"])
 check("notarial seller role", doc3["roles"], ["seller"])
-check("seller surname keyed", doc3.get("s_seller"), ["hukstra"])
+check("a seller gets no filter fields of their own", [k for k in doc3 if k.endswith("_seller")], [])
+check("but is still found by name", "hukstra" in doc3["names_p"], True)
 check("raw role preserved for display", doc3["persons"][0]["r"], "other:Verkoper")
 
 # --- degenerate input ------------------------------------------------------
@@ -123,6 +124,22 @@ check("duplicate name fields not searchable",
 check("given_p/surnames_p not filterable",
       [a for a in settings["filterableAttributes"] if a in ("given_p", "surnames_p")], [])
 check("proximityPrecision is byAttribute", settings["proximityPrecision"], "byAttribute")
+check("facet search off", settings["facetSearch"], False)
+check("prefix search off", settings["prefixSearch"], "disabled")
+
+# Every filter field costs index size whether or not anything filters on it;
+# 16 of 46 once did nothing. Each must appear in the search API's filters, or
+# be reserved here with a reason.
+RESERVED_FILTERS = {
+    # Birth year, derived from age: designed and verified ("de Vries born
+    # after 1899"), not yet exposed. Re-adding it later costs a full reindex.
+    "by_" + r for r in __import__("schema").DATED_ROLES
+}
+import re as _re
+search_src = open("routes/search.py", encoding="utf-8").read()
+unused = [f for f in settings["filterableAttributes"]
+          if f not in RESERVED_FILTERS and not _re.search(r"\b%s\b" % _re.escape(f), search_src)]
+check("every filter field is used by search or reserved", unused, [])
 check("Dutch stop words present", len(settings["stopWords"]), 13)
 check("documents no longer carry the dropped fields",
       [k for k in doc if k in ("person_names", "person_phonetics", "given_p", "surnames_p")], [])
