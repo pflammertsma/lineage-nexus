@@ -973,6 +973,17 @@ settings, used bytes per record, 2.81 kB in all):
   - [ ] Batch time afterwards is unmeasured: the queue was empty when it
     finished. The five batches before it ran 7,565-8,717 s, of which
     6,271-7,377 s were "post processing words". Read the first batch after.
+- The rest of the trim (facet search off, 11 unused filter fields dropped)
+  applied in place 2026-11-26, the same way (00:46 to 09:23 UTC, task 1858):
+  - **516 minutes**, as long as prefix search: the engine passed every record
+    through word extraction again, though no searchable field changed.
+  - Used space 117.4 GB to 108.9 GB (-7%; the sample said -15% of a fresh
+    index, which also rewrites the records without the dropped fields).
+  - **The file grew again, 160.4 GB to 166.5 GB, and free disk is 33 GB.**
+    Slack is now 35% (57 GB). Getting it back is the temporary disk's job:
+    `ops/rebuild/clone.sh` and `compact.sh` (docs/runbooks/index-rebuild.md).
+  - While it ran the admin panel read "about 4 minutes left" and "may have
+    crashed"; it now shows no estimate for such a run (0f4735a).
 - [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable

@@ -1,17 +1,16 @@
 # Runbook: rebuild the search index on a temporary disk
 
-**Status:** step 1 is done. The trimmed settings are being applied in place (2026-11-26), and the
-temporary disk follows once that has finished, to make the file smaller (steps 2 to 8, with
-`clone.sh` as step 4).
-**Last updated:** 2026-11-26.
+**Status:** step 1 is done, and the trimmed settings were applied in place on 2026-11-26. Waiting
+for the temporary disk (step 2), to make the file smaller with `clone.sh` and `compact.sh`.
+**Last updated:** 2026-11-27.
 
 ## Why
 
-The search index is nearly the whole disk: a 160 GB file on the server's 193 GB, for 37.6
-million records, with 38 GB free. It does not fit the full corpus of about 51.6 million records.
-Trimmed settings (facet search off, prefix search off, 11 unused filter fields dropped; measured
-in `TODO.md` A2i) make it about 20% smaller, and a freshly built index carries none of the
-27% slack the old file has. Rebuilt and compacted, the same records should take about 105 GB.
+The search index is nearly the whole disk: a 166 GB file on the server's 193 GB, for 37.6
+million records, with 33 GB free. It does not fit the full corpus of about 51.6 million records.
+The trimmed settings (facet search off, prefix search off, 11 unused filter fields dropped;
+`TODO.md` A2i) are in place, and the index now uses 109 GB of that file. The other 57 GB is slack
+that only a compacted copy gives back, and there is no room for one on the main disk.
 
 Two things the rebuild was first meant to do are already done in place, and are no longer part
 of it (`TODO.md` A2j):
@@ -20,8 +19,10 @@ of it (`TODO.md` A2j):
   the rebuild are v1.58.
 - **Prefix search off.** Applied in place 2026-11-25. It took 8 hours and grew the file by 11 GB.
 
-The rest of the trim can be applied in place too (`ops/reindex_settings.sh --when-idle`), and
-then the temporary disk has only one job left: an index file never shrinks by itself, and the
+- **The rest of the trim.** Applied in place 2026-11-26 (`ops/reindex_settings.sh --when-idle`).
+  Another 8.6 hours, and the file grew by 6 GB more.
+
+So the temporary disk has only one job left: an index file never shrinks by itself, and the
 freed space stays inside it. With the settings already in place there is nothing to re-index, so
 step 4 copies the index's files as they are (`clone.sh`, about an hour) instead of every record
 (`copy.sh`, days), and step 5's compaction is what makes the file smaller.
@@ -215,7 +216,7 @@ bash /opt/archival-harvester/ops/rebuild/swap.sh --yes
 
 There is no way back after step 3: the old index is gone.
 
-Search is offline for the copy, roughly 15–25 minutes for about 105 GB.
+Search is offline for the copy, roughly 20 minutes for about 110 GB.
 
 If anything fails after step 3, the verified index is still on the temporary disk, and
 `swap.sh --resume --yes` redoes the copy. `cleanup.sh` refuses to run while a swap is half done,
@@ -264,9 +265,9 @@ Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harveste
 
 - **Engine:** still Meilisearch v1.58. A later upgrade is `ops/upgrade_engine.sh`: a newer engine
   needs `--upgrade-db` to open an older index, which `deploy_meili.sh` does not pass.
-- **Disk:** production runs the trimmed index: about 2.9 kB per record compacted, 3.2 kB if
-  compaction was skipped. It grows slack back as records are added.
-- **Free space:** with 37.6 million records, roughly 80 GB should be free, which is room for the
+- **Disk:** production runs the trimmed index: about 2.9 kB per record compacted (109 GB for
+  37.6 million). It grows slack back as records are added.
+- **Free space:** with 37.6 million records, roughly 85 GB should be free, which is room for the
   rest of the corpus.
 - **The disk guard keeps watching.** If the main disk fills up again, the remaining options are:
   - a larger permanent disk;
