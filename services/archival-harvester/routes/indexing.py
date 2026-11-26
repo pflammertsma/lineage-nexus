@@ -737,6 +737,7 @@ def admin_indexing():
       "last_cancel": harvest_queue_state.get("last_cancel"),
     },
     "current_batch": current,
+    "rebuild": _rebuild_status(),
     "current_ingest": ingest_status,
     "recent_batches": recent,
     "documents_per_second": round(rate, 1) if (rate is not None and is_actually_busy) else None,
@@ -745,6 +746,25 @@ def admin_indexing():
     "eta_seconds": eta_seconds if is_actually_busy else None,
     "naive_eta_seconds": naive_eta_seconds if is_actually_busy else None,
   }
+
+
+REBUILD_STALE_SECONDS = 120
+
+
+def _rebuild_status() -> Optional[Dict[str, Any]]:
+  """
+  What the index rebuild on a temporary disk is doing, as ops/rebuild/report.py
+  writes it on the host every few seconds. None when no such disk is attached.
+  """
+  try:
+    with open(os.path.join(INGEST_LOG_DIR, "rebuild_status.json"), "r", encoding="utf-8") as f:
+      status = json.load(f)
+  except (OSError, ValueError):
+    return None
+  if not isinstance(status, dict):
+    return None
+  status["stale"] = time.time() - (status.get("updated") or 0) > REBUILD_STALE_SECONDS
+  return status
 
 
 ARCHIVE_SAMPLE_SECONDS = 60

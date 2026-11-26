@@ -39,6 +39,11 @@ if ! sudo test -f "$WORK/attached.json"; then
 fi
 say "Mounted at $MOUNT: $(df -h "$MOUNT" | tail -1 | awk '{print $2" total, "$4" free"}')"
 
+# --- the admin panel ------------------------------------------------------------
+# Reports the rebuild's progress for as long as the disk is attached; a second
+# one started here ends at once.
+sudo nohup setsid python3 "$HERE/ops/rebuild/report.py" > /dev/null 2>&1 < /dev/null &
+
 # --- the harvester -------------------------------------------------------------
 # Nothing may write to the live index while it is copied. An archive the
 # harvester stopped for lack of disk space is fine: it stays queued.

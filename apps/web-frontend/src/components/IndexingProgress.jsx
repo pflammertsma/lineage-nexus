@@ -4,6 +4,7 @@ import { getArchiveName, ADMIN_API_BASE_URL } from '../config';
 import { kindName } from '../corpusColors';
 import { formatDuration, formatAgo, formatEstimate } from '../utils/formatters';
 import IndexingHistory from './IndexingHistory';
+import RebuildStatus from './RebuildStatus';
 import Button from './Button';
 
 const STALL_WARN_SECONDS = 300;
@@ -318,6 +319,8 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
           </Button>
         </div>
       </div>
+
+      <RebuildStatus rebuild={indexing.rebuild} />
 
       {/* 1. What is running, how far along, how long is left */}
       {harvesting ? (
