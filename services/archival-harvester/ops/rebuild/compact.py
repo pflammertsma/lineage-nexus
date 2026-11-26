@@ -3,10 +3,11 @@
 Compacts the rebuilt index before it is verified and swapped in.
 
 A freshly built index carries about a tenth of its size as slack (measured on a
-sample: 3.10 kB per record before, 2.81 kB after; TODO.md A2j). Compaction
-writes a second, tight copy beside the first and then drops the first, so it
-needs free space of about the index's own size. The temporary disk is the one
-place there is room for that; the main disk never will have it.
+sample: 3.10 kB per record before, 2.81 kB after; TODO.md A2j), and a clone of
+production's a quarter. The engine writes a second, tight copy beside the first
+(data.mdb.cpy, in the index's own folder) and then drops the first, so it needs
+free space for what the index actually uses. It does not check for that itself.
+The temporary disk is the one place there is room; the main disk never will be.
 
 Optional by design: with too little room it skips itself and says so, and
 verify.sh and swap.sh carry on with the index as it is.
@@ -45,10 +46,14 @@ def main():
     before = index_bytes()
     stat = os.statvfs(c.REBUILD_DATA_DIR)
     free = stat.f_bavail * stat.f_frsize
-    if free < before + MARGIN_BYTES:
-        print("Skipped: compacting a %.1f GB index needs that much free space again, and the "
-              "temporary disk has %.1f GB. The index is fine as it is. Next: verify.sh"
-              % (before / 1e9, free / 1e9))
+    # The tight copy holds what the index uses, which the engine reports; the
+    # file's own size is the most it could be.
+    used = c.call(c.REBUILD, "GET", "/indexes/%s/stats" % c.INDEX).get("usedIndexSize")
+    need = min(before, int(used * 1.05)) if used else before
+    if free < need + MARGIN_BYTES:
+        print("Skipped: compacting this %.1f GB index needs %.1f GB free, and the temporary disk "
+              "has %.1f GB. The index is fine as it is. Next: verify.sh"
+              % (before / 1e9, (need + MARGIN_BYTES) / 1e9, free / 1e9))
         c.save("compacted.json", {"skipped": True, "before": before, "free": free, "at": time.time()})
         return 0
 

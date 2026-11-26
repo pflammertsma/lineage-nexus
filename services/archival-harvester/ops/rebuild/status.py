@@ -24,10 +24,11 @@ def main():
             attached["size_gb"] * USD_PER_GB_MONTH / 30.4))
 
     if not copy_state:
-        print("Copy: not started (copy.sh)")
+        print("Copy: not started (clone.sh, or copy.sh to re-index every record)")
     elif copy_state.get("done"):
         compacted = c.load("compacted.json")
-        print("Copy: complete, %d documents. Next: %s" % (
+        print("%s: complete, %d documents. Next: %s" % (
+            "Clone" if copy_state.get("method") == "clone" else "Copy",
             copy_state["total"], "verify.sh" if compacted else "compact.sh, then verify.sh"))
         if compacted and compacted.get("skipped"):
             print("Compaction: skipped, not enough room on the temporary disk")

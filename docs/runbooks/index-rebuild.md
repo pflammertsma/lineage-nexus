@@ -1,8 +1,8 @@
 # Runbook: rebuild the search index on a temporary disk
 
-**Status:** not started. Step 1 is done, and the trimmed settings themselves are being applied
-in place instead (2026-11-26, no temporary disk). What this rebuild would still add is a smaller
-file: do it when the main disk fills up.
+**Status:** step 1 is done. The trimmed settings are being applied in place (2026-11-26), and the
+temporary disk follows once that has finished, to make the file smaller (steps 2 to 8, with
+`clone.sh` as step 4).
 **Last updated:** 2026-11-26.
 
 ## Why
@@ -18,8 +18,13 @@ of it (`TODO.md` A2j):
 
 - **The engine upgrade.** Production has run Meilisearch v1.58 since 2026-11-24. Both engines in
   the rebuild are v1.58.
-- **Prefix search off.** Applied 2026-11-25. It took 8 hours and grew the file by 11 GB, which is
-  the reason the rest is not applied the same way.
+- **Prefix search off.** Applied in place 2026-11-25. It took 8 hours and grew the file by 11 GB.
+
+The rest of the trim can be applied in place too (`ops/reindex_settings.sh --when-idle`), and
+then the temporary disk has only one job left: an index file never shrinks by itself, and the
+freed space stays inside it. With the settings already in place there is nothing to re-index, so
+step 4 copies the index's files as they are (`clone.sh`, about an hour) instead of every record
+(`copy.sh`, days), and step 5's compaction is what makes the file smaller.
 
 Applying the settings in place would grow the index file to old plus new before it frees anything.
 There is not enough room for that. So the index is rebuilt on a **temporary** disk while
@@ -43,10 +48,12 @@ wait safely until the rebuild is done.
 - **Temporary disk:** 300 GB on Balanced performance, about $0.0425 per GB-month, billed per
   second. That's about **$0.42 a day**. It is 300 GB, not 250, so that compaction has room: it
   needs the index's size free a second time.
-- **Duration:** the copy probably takes 1–4 days. It writes a fresh index of 37.6 million
-  records, and it slows as the index grows. `status.sh` shows the real rate and time left after
-  the first hour, and the cost so far at any time.
-- **Expected total:** $1–3.
+- **Duration, cloning:** a few hours in all, none of them measured yet: about half an hour to
+  copy 160 GB, the compaction, and the swap.
+- **Duration, re-indexing with `copy.sh`:** the copy probably takes 1–4 days. It writes a fresh
+  index of 37.6 million records, and it slows as the index grows. `status.sh` shows the real rate
+  and time left after the first hour, and the cost so far at any time.
+- **Expected total:** under $1 cloning, $1–3 re-indexing.
 
 ## Who does what
 
@@ -61,7 +68,7 @@ wait safely until the rebuild is done.
 | 1 | Claude | Ship the trimmed schema | up |
 | 2 | you | Create and attach the temporary disk | up |
 | 3 | Claude | `prepare.sh`: format, mount, pause the harvester, start the rebuild engine (v1.58) | up |
-| 4 | Claude | `copy.sh`, then `status.sh` until done (days) | up |
+| 4 | Claude | `clone.sh` (an hour), or `copy.sh` then `status.sh` until done (days) | up |
 | 5 | Claude | `compact.sh`, then `verify.sh` | up |
 | 6 ⚠ | Claude, on your go-ahead | `swap.sh --yes` | **offline ~20–30 min** |
 | 7 | Claude | `cleanup.sh`, right after the swap | up |
@@ -129,7 +136,25 @@ bash /opt/archival-harvester/ops/rebuild/prepare.sh
 It's safe to run again, for example after a reboot: it remounts and reuses the disk, and never
 formats it twice.
 
-## 4. [Claude] Copy
+## 4. [Claude] Clone, or copy
+
+### Clone: when production already has `schema.py`'s settings
+
+```bash
+bash /opt/archival-harvester/ops/rebuild/clone.sh
+```
+
+`clone.sh` copies production's index files to the temporary disk and opens them with the rebuild
+engine. No record is indexed again.
+
+- **Refuses** unless production is idle and its settings are exactly `schema.py`'s: a clone
+  carries the settings it was made from.
+- **Reads, never writes.** Search stays up, a little slower while 160 GB is read.
+- **Thrown away if production changed.** It compares every file's size and time before and
+  after, and production's last task; any difference and the copy is deleted, to be run again.
+- The clone is as large as the original. Step 5's compaction is what shrinks it.
+
+### Copy: to build a fresh index from every record
 
 ```bash
 bash /opt/archival-harvester/ops/rebuild/copy.sh
@@ -158,17 +183,19 @@ bash /opt/archival-harvester/ops/rebuild/compact.sh
 bash /opt/archival-harvester/ops/rebuild/verify.sh
 ```
 
-`compact.sh` rewrites the rebuilt index without its slack, about a tenth smaller. Production is
-not involved. If the temporary disk has less free space than the index's own size, it skips
-itself and says so; the index is fine either way. Compacting after a verification cancels that
+`compact.sh` rewrites the index on the temporary disk without its slack: about a tenth smaller
+for a freshly built one, about a third for a clone of today's file. Production is not involved.
+The engine writes the tight copy beside the original without checking for room, so
+`compact.sh` checks: with less free space than the index uses, it skips itself and says so. The
+index is fine either way. Compacting after a verification cancels that
 verification, so verify last.
 
 `verify.sh` changes nothing. It only writes `verified.json` if all of these pass:
 
 - **Counts:** the same number of records as production, and nothing left to index.
 - **Settings:** exactly `schema.py`'s.
-- **Records:** 300 records sampled across the index, each identical to production's once the
-  dropped fields are taken out.
+- **Records:** 300 records sampled across the index, each identical to production's (for a
+  re-indexed copy, once the dropped fields are taken out).
 - **Search:** 30 of those records, searched by their own names, are found just as in production.
 - **Room:** enough space on the main disk for the new index once the old one is removed.
 

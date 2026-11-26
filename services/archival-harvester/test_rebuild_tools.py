@@ -37,6 +37,7 @@ class FakeMeili:
     def __init__(self):
         self.exists, self.settings, self.docs, self.order = False, {}, {}, []
         self.tasks, self.fail_next_post = 0, False
+        self.used, self.compactions = None, 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -63,11 +64,18 @@ class FakeMeili:
                 q = {k: v[0] for k, v in parse_qs(url.query).items()}
                 path = url.path
                 if path == "/tasks":
-                    return self.reply(200, {"total": 0, "results": []})
+                    if "statuses" in q or not fake.tasks:
+                        return self.reply(200, {"total": 0, "results": []})
+                    return self.reply(200, {"total": fake.tasks, "results": [{"uid": fake.tasks}]})
+                if path.startswith("/tasks/"):
+                    return self.reply(200, {"status": "succeeded"})
                 if path == "/indexes/records":
                     return self.reply(200 if fake.exists else 404, {})
                 if path == "/indexes/records/stats":
-                    return self.reply(200, {"numberOfDocuments": len(fake.order)})
+                    stats = {"numberOfDocuments": len(fake.order)}
+                    if fake.used is not None:
+                        stats["usedIndexSize"] = fake.used
+                    return self.reply(200, stats)
                 if path == "/indexes/records/settings":
                     return self.reply(200, dict(fake.settings))
                 if path == "/indexes/records/documents":
@@ -91,6 +99,9 @@ class FakeMeili:
                         if doc["id"] not in fake.docs:
                             fake.order.append(doc["id"])
                         fake.docs[doc["id"]] = doc
+                    return self.task()
+                if path == "/indexes/records/compact":
+                    fake.compactions += 1
                     return self.task()
                 if path == "/indexes/records/search":
                     words = body["q"].lower().split()
@@ -138,6 +149,8 @@ os.statvfs = lambda path: StatVFS(FREE["bytes"], 1)
 import common  # noqa: E402
 import copy_documents as copy_tool  # noqa: E402
 import verify  # noqa: E402
+import clone as clone_tool  # noqa: E402
+import compact  # noqa: E402
 import schema  # noqa: E402
 
 copy_tool.BATCH = 500
@@ -241,6 +254,43 @@ try:
     check("a copy refuses to continue if the live index changed", "continued", "refused")
 except SystemExit as exc:
     check("a copy refuses to continue if the live index changed", "changed during the copy" in str(exc), True)
+
+# --- the clone: production's files copied as they are --------------------------
+check("a clone refuses a disk that already holds a copy", clone_tool.before(), 1)
+os.remove(os.path.join(WORK, "copy.json"))
+check("and an index without schema.py's settings", clone_tool.before(), 1)
+live.settings = dict(schema.index_settings())
+check("and a rebuild engine that holds another copy's records", clone_tool.before(), 1)
+rebuild.order, rebuild.docs = [], {}
+check("production idle with schema.py's settings: go", clone_tool.before(), 0)
+check("its record count is noted", common.load("clone.json")["documents"], 2001)
+check("an empty clone is refused", clone_tool.after(), 1)
+# clone.sh copies the files: the rebuild engine now answers as production does.
+rebuild.order, rebuild.docs, rebuild.settings = list(live.order), dict(live.docs), dict(live.settings)
+live.tasks += 1
+check("a task on production during the copy is refused", clone_tool.after(), 1)
+check("and nothing is recorded as copied", common.load("copy.json"), None)
+check("run again on a quiet production, it passes", (clone_tool.before(), clone_tool.after()), (0, 0))
+check("and is recorded as a clone", common.load("copy.json")["method"], "clone")
+verify.SAMPLES = 300
+check("a clone verifies with its records untrimmed", verify.main([]), 0)
+rebuild.docs["x_0007"] = common.strip(rebuild.docs["x_0007"])
+verify.SAMPLES = 2001
+check("and fails if a record differs at all", verify.main([]), 1)
+rebuild.docs["x_0007"] = live.docs["x_0007"]
+
+# --- compaction needs room for what the index uses, not for its file -----------
+os.makedirs(os.path.join(DATA, "rebuild", "data.ms", "indexes", "abc"))
+with open(os.path.join(DATA, "rebuild", "data.ms", "indexes", "abc", "data.mdb"), "wb") as f:
+    f.write(b"\0" * 1000)
+compact.MARGIN_BYTES = 0
+compact.time.sleep = lambda seconds: None
+rebuild.used, FREE["bytes"] = 600, 500
+check("too little room: compaction skips itself", (compact.main(), rebuild.compactions), (0, 0))
+check("and says so", common.load("compacted.json").get("skipped"), True)
+FREE["bytes"] = 700  # less than the 1000 B file, more than the 600 B it uses
+check("room for what the index uses is enough", (compact.main(), rebuild.compactions), (0, 1))
+check("and it is recorded", "skipped" in common.load("compacted.json"), False)
 
 shutil.rmtree(WORK, ignore_errors=True)
 shutil.rmtree(DATA, ignore_errors=True)

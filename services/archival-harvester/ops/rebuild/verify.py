@@ -65,6 +65,9 @@ def main(argv):
                                   c.schema.index_settings())
     check("rebuild settings are schema.py's", not diff, ", ".join(sorted(diff)))
 
+    # A clone is production's own files: its records still carry the fields a
+    # re-indexing copy leaves out, so they must match exactly.
+    cloned = copy_state.get("method") == "clone"
     random.seed(live)
     mismatched, missing, searched, unfound = 0, 0, 0, []
     for offset in sorted(random.sample(range(live), min(SAMPLES, live))):
@@ -74,7 +77,7 @@ def main(argv):
         except RuntimeError:
             missing += 1
             continue
-        if copy != c.strip(original):
+        if copy != (original if cloned else c.strip(original)):
             mismatched += 1
         if searched < SEARCHES and original.get("names"):
             searched += 1
@@ -84,7 +87,7 @@ def main(argv):
             if in_live and not in_rebuild:
                 unfound.append(original["id"])
     check("sampled documents all present", missing == 0, "%d of %d missing" % (missing, SAMPLES))
-    check("sampled documents identical apart from dropped fields", mismatched == 0,
+    check("sampled documents identical" + ("" if cloned else " apart from dropped fields"), mismatched == 0,
           "%d of %d differ" % (mismatched, SAMPLES))
     check("searching a record's own names finds it, as it does live", not unfound,
           "not found: %s" % ", ".join(unfound[:5]))
