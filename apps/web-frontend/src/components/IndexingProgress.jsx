@@ -383,7 +383,9 @@ export const IndexingProgress = ({ indexing, onOpenTelemetry, getIdToken, onRefr
             <>
               <Loader2 size={15} className="animate-spin text-accent shrink-0" />
               <span className="text-primary">
-                Search engine is indexing
+                {indexing.current_batch?.is_indeterminate
+                  ? 'Search engine is rebuilding its index — no time estimate'
+                  : 'Search engine is indexing'}
                 {Number.isFinite(indexing.eta_seconds) && indexing.eta_seconds > 0
                   ? ` — about ${formatEstimate(indexing.eta_seconds)} left`
                   : indexing.current_batch?.overdue ? ' — taking longer than usual' : ''}

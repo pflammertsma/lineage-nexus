@@ -4,7 +4,7 @@ import os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from eta_engine import history_eta, history_expected_seconds
+from eta_engine import history_eta, history_expected_seconds, is_rebuilding
 
 fails = []
 def check(label, got, want):
@@ -102,6 +102,14 @@ check("history starts again with the first batch after it",
 upgrade = [{"event": "complete", "batch_uid": 23.5, "duration": "PT414S", "documents": None}]
 check("the same for an upgrade recorded before batch types were",
       history_expected_seconds(h58 + upgrade, 24), None)
+
+# --- batches no estimate can be made for ------------------------------------------
+check("a settings change is one, by the engine's batch type", is_rebuilding(["settingsUpdate"]), True)
+check("so are an upgrade and a compaction", (is_rebuilding(["upgradeDatabase"]), is_rebuilding(["indexCompaction"])), (True, True))
+check("a batch of records is not", is_rebuilding(["documentAdditionOrUpdate"], nested("post processing words", "word docids")), False)
+check("without types, the steps say so (v1.58 nests 'apply the settings' above the detail)",
+      is_rebuilding(None, [{"step": "processing tasks"}, {"step": "apply the settings"}, {"step": "deleting from all filters"}, {"step": "database"}]), True)
+check("and say nothing for a batch of records", is_rebuilding([], nested("extracting words", "document")), False)
 
 if fails:
     print("\nFAILURES:")

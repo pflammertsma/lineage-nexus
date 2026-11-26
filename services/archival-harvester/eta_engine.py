@@ -184,6 +184,21 @@ MIN_SAMPLES_FOR_STEPS = 5
 # history starts again after it. Shorter ones are routine settings updates.
 RESET_SECONDS = 300
 RESET_TYPES = ("settingsUpdate", "upgradeDatabase")
+# These pass over the whole index once. Nothing recent says how long that
+# takes, and their steps are not shares of a batch of records.
+REBUILD_TYPES = RESET_TYPES + ("indexCompaction",)
+
+
+def is_rebuilding(types, steps=None) -> bool:
+  """
+  Whether the batch being processed is one no estimate can be made for: a
+  settings change, an engine upgrade or a compaction. By the engine's own
+  batch types when it gives them, else by the names of its steps.
+  """
+  if types:
+    return any(t in REBUILD_TYPES for t in types)
+  names = " ".join(str(s.get("step") or s.get("currentStep") or "").lower() for s in steps or [])
+  return any(word in names for word in ("settings", "upgrad", "compact"))
 
 
 def _iso_seconds(value) -> Optional[float]:

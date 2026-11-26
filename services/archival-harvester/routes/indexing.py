@@ -25,7 +25,7 @@ TELEMETRY_SCHEMA_VERSION = 3
 from metrics import _get_disk_io_rates, _metrics, _metrics_30d, _metrics_daily
 from telemetry import batch_telemetry, save_batch_telemetry, _meili_get, _elapsed_since, synthesize_past_batch_samples
 from eta_engine import calculate_virtual_progress, compute_phase_weighted_eta
-from eta_engine import EtaEngine, history_eta, history_expected_seconds
+from eta_engine import EtaEngine, history_eta, history_expected_seconds, is_rebuilding
 
 router = APIRouter()
 global_eta_engine = EtaEngine()
@@ -483,6 +483,7 @@ def admin_indexing():
           "uid": b_uid,
           "archive": arch_code,
           "tasks": batch_stats.get("totalNbTasks"),
+          "types": sorted(batch_stats.get("types") or {}),
           "documents": (batch.get("details") or {}).get("receivedDocuments"),
           "percentage": progress.get("percentage"),
           "virtual_progress_pct": v_pct if v_pct is not None else progress.get("percentage"),
@@ -564,6 +565,14 @@ def admin_indexing():
     # A long batch is not a stall. "No progress" is only worth raising once
     # the batch has outrun what recent batches took.
     within_expected = bool(current["expected_seconds"]) and elapsed <= current["expected_seconds"]
+    # A settings change, an upgrade or a compaction: no estimate, no bar, and
+    # no stall warning, rather than the fallback model's guess. Seven minutes
+    # into an in-place settings change that took hours, the panel read "about
+    # 4 minutes left", 46%, and "no progress, the harvest may have crashed".
+    rebuilding = is_rebuilding(current.get("types"), steps_now)
+    if rebuilding:
+      from_history, smoothed_eta, naive_eta, virtual_pct = None, None, None, None
+      within_expected = True
     current["overdue"] = from_history == 0
     if from_history == 0:
       # Past the usual length of a whole batch: say so rather than guess.
@@ -585,7 +594,7 @@ def admin_indexing():
 
     steps = current.get("steps") or []
     current_step_name = steps[-1]["step"] if steps else "indexing"
-    is_indeterminate = "settings" in current_step_name.lower() or "matrix" in current_step_name.lower()
+    is_indeterminate = rebuilding or "matrix" in current_step_name.lower()
     current["is_indeterminate"] = is_indeterminate
     io_rates = _get_disk_io_rates()
     read_mbs = io_rates.get("read_mbs", 0.0)
