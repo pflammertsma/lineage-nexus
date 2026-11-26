@@ -53,7 +53,7 @@ record("attached.json", {"attached_at": 1000, "size_gb": 375})  # 350 GiB, as ls
 pace, memo = report.Pace(), {}
 s = report.status(pace, memo, now=1000 + 24 * 3600)
 check("a mounted disk and nothing else: the copy is next", (s["phase"], states(s)[:2]), ("copy", ["done", "active"]))
-check("the disk is priced on Oracle's GB (2^30 bytes)", (s["disk"]["size_gb"], s["disk"]["usd_per_day"]), (349, 0.49))
+check("the disk is priced on Oracle's GB (2^30 bytes)", (s["disk"]["size_gb"], s["disk"]["usd_per_day"]), (350, 0.49))
 check("and has cost a day's worth after a day", s["disk"]["cost_usd"], 0.49)
 
 record("clone.json", {"started": 1, "documents": 5, "last_task": 3})

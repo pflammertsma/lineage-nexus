@@ -19,6 +19,7 @@ It ends by itself when the disk has been detached, and removes the file.
 import collections
 import glob
 import json
+import math
 import os
 import sys
 import time
@@ -135,7 +136,8 @@ def status(pace, memo, now=None):
         if attached:
             gib = attached["size_gb"] * 1e9 / 2**30
             hours = (now - attached["attached_at"]) / 3600.0
-            out["disk"] = {"size_gb": int(round(gib)), "attached_at": attached["attached_at"],
+            out["disk"] = {"size_gb": int(math.ceil(gib)),  # recorded rounded down
+                           "attached_at": attached["attached_at"],
                            "usd_per_day": round(gib * USD_PER_GB_MONTH / 30.4, 2),
                            "cost_usd": round(gib * USD_PER_GB_MONTH * hours / (30.4 * 24), 2),
                            "free_bytes": free_bytes(MOUNT)}
