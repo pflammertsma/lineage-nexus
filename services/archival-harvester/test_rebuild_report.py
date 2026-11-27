@@ -58,14 +58,14 @@ check("and has cost a day's worth after a day", s["disk"]["cost_usd"], 0.49)
 
 record("clone.json", {"started": 1, "documents": 5, "last_task": 3})
 put(copy_index, 250)
-s = report.status(pace, memo, now=2000)
+s = report.status(pace, memo, now=1925)
 check("copying: bytes on the disk against the live index, lock files aside",
       (s["phase"], s["progress"]["done_bytes"], s["progress"]["total_bytes"], s["progress"]["percent"]),
       ("copy", 250, 1000, 25.0))
 check("one sample is no rate", s["progress"]["eta_seconds"], None)
 put(copy_index, 500)
 s = report.status(pace, memo, now=2050)
-check("two samples are: 250 B in 50 s, 500 B to go", (s["progress"]["bytes_per_second"], s["progress"]["eta_seconds"]), (5, 100))
+check("two samples two minutes apart are: 250 B in 125 s, 500 B to go", (s["progress"]["bytes_per_second"], s["progress"]["eta_seconds"]), (2, 250))
 
 put(copy_index, 1000)
 record("copy.json", {"done": True, "method": "clone", "total": 5})

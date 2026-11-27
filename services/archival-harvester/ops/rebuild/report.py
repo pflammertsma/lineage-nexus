@@ -35,7 +35,11 @@ KEY_FILE = os.environ.get("REBUILD_KEY_FILE", "/run/lineage-rebuild/meili.env")
 LOCK = os.environ.get("REBUILD_REPORT_LOCK", "/run/lineage-rebuild-report.lock")
 REBUILD_URL = os.environ.get("REBUILD_URL", "http://127.0.0.1:7701")
 INTERVAL = 10
-RATE_WINDOW_SECONDS = 180
+# The pace is very uneven (the first compaction ran between 3 and 100 MB/s), so
+# a short window makes the time left jump about. No estimate until there is two
+# minutes of it to go on.
+RATE_WINDOW_SECONDS = 900
+MIN_RATE_SECONDS = 120
 # Balanced performance: storage $0.0255 + 10 VPUs $0.017 per GB-month (Oracle
 # price list, November 2026), billed per second on the size Oracle calls GB,
 # which is 2^30 bytes.
@@ -112,7 +116,7 @@ class Pace:
         if total:
             progress["percent"] = round(min(100.0, 100.0 * done / total), 1)
         (t0, d0), (t1, d1) = self.points[0], self.points[-1]
-        if t1 - t0 >= 20 and d1 > d0:
+        if t1 - t0 >= MIN_RATE_SECONDS and d1 > d0:
             rate = (d1 - d0) / (t1 - t0)
             progress["bytes_per_second"] = int(rate)
             if total and total > done:
