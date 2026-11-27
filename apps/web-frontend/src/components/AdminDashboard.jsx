@@ -302,6 +302,7 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
   const mem = status?.system?.memory;
   const disk = status?.system?.disk;
   const diskIo = status?.system?.disk_io;
+  const tempDisk = indexing?.rebuild?.disk;
   const engine = status?.archival_engine;
 
   return (
@@ -351,9 +352,21 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
                   />
                   <Meter
                     icon={HardDrive}
-                    label="Disk"
+                    label={tempDisk ? 'Main disk' : 'Disk'}
                     percent={disk?.percent}
-                    detail={disk ? `${disk.used_gb?.toFixed(1)} of ${disk.total_gb?.toFixed(1)} GB` : '—'}
+                    detail={
+                      <>
+                        {disk ? `${disk.used_gb?.toFixed(1)} of ${disk.total_gb?.toFixed(1)} GB` : '—'}
+                        {/* The index rebuild's disk is a second, temporary one:
+                            never part of the figure above. */}
+                        {tempDisk && (
+                          <span className="block mt-1">
+                            + temporary disk {tempDisk.size_gb} GB
+                            {Number.isFinite(tempDisk.free_bytes) ? `, ${(tempDisk.free_bytes / 2 ** 30).toFixed(1)} GB free` : ''}
+                          </span>
+                        )}
+                      </>
+                    }
                   />
                   <Meter
                     icon={Activity}
@@ -387,7 +400,7 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
                       <div className="flex justify-between gap-4 border-b border-border/50 pb-2">
                         <dt className="text-secondary">Documents</dt>
                         <dd className="tabular-nums text-xs text-primary">
-                          {engine.stats?.numberOfDocuments?.toLocaleString() ?? '—'}
+                          {(engine.stats?.number_of_documents ?? engine.stats?.numberOfDocuments)?.toLocaleString() ?? '—'}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-4 border-b border-border/50 pb-2">
