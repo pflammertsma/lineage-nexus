@@ -456,7 +456,9 @@ const AdminDashboard = ({ getIdToken }) => {
                       <div className="flex justify-between gap-4 border-b border-border/50 pb-2">
                         <dt className="text-secondary">Indexing</dt>
                         <dd className="tabular-nums text-xs text-primary">
-                          {engine.stats?.isIndexing ? 'in progress' : 'idle'}
+                          {/* The Ingestion tab's signal (engine tasks, a harvest
+                              or queued archives), else the engine's own flag. */}
+                          {indexing?.is_indexing || engine.stats?.is_indexing ? 'in progress' : 'idle'}
                         </dd>
                       </div>
                       <div className="flex justify-between gap-4 border-b border-border/50 pb-2">
