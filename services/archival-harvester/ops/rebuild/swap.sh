@@ -32,8 +32,9 @@ fi
 
 if [ $RESUME -eq 0 ]; then
   # Re-check what verify.py checked, in case anything changed since.
-  tool verify.py > "$WORK/verify-before-swap.log" 2>&1 \
-    || { cat "$WORK/verify-before-swap.log"; die "Verification no longer passes. Nothing changed."; }
+  # The work folder is root's: a plain redirect into it is refused.
+  CHECK=$(tool verify.py 2>&1) || { echo "$CHECK"; die "Verification no longer passes. Nothing changed."; }
+  echo "$CHECK" | sudo tee "$WORK/verify-before-swap.log" > /dev/null
   say "Verified again just now."
 fi
 
