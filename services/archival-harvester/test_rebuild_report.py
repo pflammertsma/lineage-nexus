@@ -48,7 +48,7 @@ live_index = os.path.join(report.LIVE, "indexes", "abc", "data.mdb")
 copy_index = os.path.join(report.DATA, "indexes", "abc", "data.mdb")
 put(live_index, 1000)
 put(os.path.join(report.LIVE, "indexes", "abc", "lock.mdb"), 64)
-record("attached.json", {"attached_at": 1000, "size_gb": 375})  # 350 GiB, as lsblk's bytes / 1e9
+record("attached.json", {"attached_at": 1000, "size_gb": 350})
 
 pace, memo = report.Pace(), {}
 s = report.status(pace, memo, now=1000 + 24 * 3600)

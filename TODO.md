@@ -984,6 +984,13 @@ settings, used bytes per record, 2.81 kB in all):
     `ops/rebuild/clone.sh` and `compact.sh` (docs/runbooks/index-rebuild.md).
   - While it ran the admin panel read "about 4 minutes left" and "may have
     crashed"; it now shows no estimate for such a run (0f4735a).
+- The slack returned on a temporary 350 GB disk, 2026-11-27 (clone, compact,
+  swap; docs/runbooks/index-rebuild.md has the times):
+  - **File 166.5 GB to 108.9 GB; main disk 34 GB to 86 GB free.** That is
+    2.9 kB per record.
+  - Compaction took 4 h 41 min, not the 45 minutes first estimated: the last
+    15% wrote 1-5 MB/s with the disk reading at its limit.
+  - Search was offline for 20 minutes (the swap). Disk cost: $0.34.
 - [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable

@@ -34,7 +34,8 @@ if ! mounted; then
 fi
 sudo mkdir -p "$DATA" "$WORK"
 if ! sudo test -f "$WORK/attached.json"; then
-  SIZE_GB=$(( $(lsblk -dbno SIZE "$REAL") / 1000000000 ))
+  # In Oracle's GB (2^30 bytes): the size it shows, and the one it bills.
+  SIZE_GB=$(( $(lsblk -dbno SIZE "$REAL") / 1073741824 ))
   echo "{\"attached_at\": $(date +%s), \"size_gb\": $SIZE_GB}" | sudo tee "$WORK/attached.json" > /dev/null
 fi
 say "Mounted at $MOUNT: $(df -h "$MOUNT" | tail -1 | awk '{print $2" total, "$4" free"}')"

@@ -1,7 +1,9 @@
 # Runbook: rebuild the search index on a temporary disk
 
-**Status:** step 1 is done, and the trimmed settings were applied in place on 2026-11-26. Waiting
-for the temporary disk (step 2), to make the file smaller with `clone.sh` and `compact.sh`.
+**Status:** done on 2026-11-27, with `clone.sh` and `compact.sh`. The index file went from
+166.5 GB to 108.9 GB and the main disk from 34 GB to 86 GB free. See "The run of 2026-11-27"
+at the end. The rest of this page describes the situation before that run, and how to do it
+again.
 **Last updated:** 2026-11-27.
 
 ## Why
@@ -48,8 +50,8 @@ wait safely until the rebuild is done.
 - **Temporary disk:** 350 GB on Balanced performance, about $0.0425 per GB-month, billed per
   second. That is about **$0.49 a day**. It has to hold the clone (166 GB) and, beside it, the
   compacted copy (about 110 GB) at the same time.
-- **Duration, cloning:** a few hours in all, none of them measured yet: about half an hour to
-  copy 160 GB, the compaction, and the swap.
+- **Duration, cloning:** about 5.5 hours of work, measured: half an hour to copy 166 GB, 4 hours
+  41 minutes of compaction, 20 minutes for the swap.
 - **Duration, re-indexing with `copy.sh`:** the copy probably takes 1–4 days. It writes a fresh
   index of 37.6 million records, and it slows as the index grows. `status.sh` shows the real rate
   and time left after the first hour, and the cost so far at any time.
@@ -272,5 +274,27 @@ Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harveste
   - a larger permanent disk;
   - dropping more fields, or storing less in each record (`persons` is a third of it);
   - compressing stored records, which no Meilisearch version does and would mean our own fork.
-- **Afterwards, update this runbook** with the actual duration, the size before and after, and the
-  real cost.
+
+## The run of 2026-11-27
+
+37,622,539 records, Meilisearch v1.58, a 350 GB Balanced disk. Times in UTC.
+
+| step | when | took | result |
+|---|---|---|---|
+| Disk attached, `prepare.sh` | 26 Nov 23:36 | minutes | 344 GiB usable |
+| `clone.sh` | 23:38 | 27 min, 95 MB/s | 166.5 GB copied |
+| `compact.sh` | 27 Nov 00:06 – 04:47 | 4 h 41 min | 166.5 GB → 108.9 GB (35% smaller) |
+| `verify.sh` | after it | minutes | counts equal, 300 sampled records identical |
+| waiting for the go-ahead | 04:50 – 14:53 | 10 h | |
+| `swap.sh --yes` | 14:55 – 15:15 | 20 min offline, 93 MB/s | production on the compacted index |
+| `cleanup.sh` | 15:16 | seconds | disk unmounted |
+
+- **Main disk:** 34 GB free before, 86 GB after.
+- **Cost:** about $0.34 for 16 hours of disk, of which 10 were the wait for the go-ahead.
+- **The compaction's pace is very uneven.** It wrote 20–100 MB/s for the first 85%, then 1–5 MB/s
+  for the rest, with the disk reading at its limit (165 MB/s) the whole time: that part of the
+  index lies scattered across the file. The first estimate of 45 minutes was wrong by a factor of
+  six. A disk with a higher throughput limit would shorten this step.
+- **Two faults found and fixed:** `swap.sh` could not write its re-check into the work folder
+  and stopped before touching anything (81171c4); the admin panel's time left jumped about,
+  and now uses the last 15 minutes' pace (5ebe4ba).
