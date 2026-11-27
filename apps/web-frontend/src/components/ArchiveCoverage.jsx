@@ -83,7 +83,6 @@ const ArchiveCoverage = ({ coverage }) => {
                         <div className="group relative inline-flex items-center">
                           <span
                             className="font-mono text-[10px] text-accent font-bold shrink-0 border-b border-dotted border-accent/60 cursor-help"
-                            title={fullDescription}
                           >
                             {row.kind}
                           </span>
@@ -134,23 +133,37 @@ const ArchiveCoverage = ({ coverage }) => {
             <ul className="space-y-2">
               {archives.map((row, idx) => {
                 const archiveName = getArchiveName(row.archive);
-                const institution = row.institution || archiveName;
+                const official = row.directory?.name;
+                const institution = row.institution || official || archiveName;
+                const homepage = row.directory?.homepage;
+                let site = null;
+                try {
+                  site = homepage ? new URL(homepage).hostname.replace(/^www\./, '') : null;
+                } catch {
+                  site = null;
+                }
+                const CodeTag = homepage ? 'a' : 'span';
                 return (
                   <li key={row.archive} className="text-xs">
                     <div className="flex justify-between gap-2 mb-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: getArchiveColor(idx) }} />
                         <div className="group relative inline-flex items-center">
-                          <span
-                            className="font-mono text-[10px] text-secondary font-bold shrink-0 border-b border-dotted border-secondary/60 cursor-help"
-                            title={institution}
+                          <CodeTag
+                            className={`font-mono text-[10px] text-secondary font-bold shrink-0 border-b border-dotted border-secondary/60 ${homepage ? 'hover:text-accent cursor-pointer' : 'cursor-help'}`}
+                            {...(homepage ? { href: homepage, target: '_blank', rel: 'noopener noreferrer', 'aria-label': `${institution} website` } : {})}
                           >
                             {row.archive.toUpperCase()}
-                          </span>
-                          {/* Floating Tooltip Bubble */}
+                          </CodeTag>
+                          {/* Floating Tooltip Bubble: the only tooltip, so no title attribute. */}
                           <div className="pointer-events-none absolute left-0 bottom-full mb-1.5 hidden group-hover:block z-30 w-72 p-2.5 rounded-lg bg-surface border border-border text-primary text-xs shadow-xl transition-opacity duration-150">
-                            <p className="font-mono font-bold text-accent text-[11px] mb-0.5">{row.archive.toUpperCase()}</p>
-                            <p className="text-secondary text-xs leading-normal">{institution}</p>
+                            <p className="text-primary font-semibold text-xs leading-normal">{institution}</p>
+                            {site && <p className="text-secondary text-xs leading-normal">{site}</p>}
+                            <p className="text-secondary/70 text-[11px] leading-normal mt-1">
+                              Open Archieven code {row.archive}
+                              {row.directory?.isil ? ` · ISIL ${row.directory.isil}` : ''}
+                              {homepage ? ' · click for the website' : ''}
+                            </p>
                           </div>
                         </div>
                         <span className="truncate text-primary font-medium">{archiveName}</span>

@@ -275,6 +275,9 @@ def admin_coverage():
     except Exception:
       continue
 
+  import archive_directory
+  directory = archive_directory.archives()
+
   return {
     "status": "success",
     "total_records": docs_cnt,
@@ -282,7 +285,11 @@ def admin_coverage():
     "archive_count": len(by_archive),
     "by_archive": sorted(
       (
-        {"archive": k, "records": v, "institution": institutions.get(k)}
+        {
+          "archive": k, "records": v, "institution": institutions.get(k),
+          # Open Archieven's own entry: official name, website, ISIL code.
+          "directory": directory.get(k),
+        }
         for k, v in by_archive.items()
       ),
       key=lambda r: -r["records"],
