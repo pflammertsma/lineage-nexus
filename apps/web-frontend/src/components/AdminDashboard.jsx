@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   Activity, Cpu, HardDrive, MemoryStick,
@@ -94,6 +94,22 @@ const AdminDashboard = ({ getIdToken }) => {
   const [opened, setOpened] = useState(() => new Set([activeTab]));
   if (!opened.has(activeTab)) setOpened(new Set(opened).add(activeTab));
   const panel = (tab) => ({ hidden: activeTab !== tab });
+
+  // Each tab keeps its own scroll position: the page is the window, and its
+  // height changes with the tab, so a shared offset would jump (or be clipped
+  // by a shorter tab). Restored before paint; a new tab starts at the top.
+  const scrollByTab = useRef({});
+  const scrollTab = useRef(activeTab);
+  useEffect(() => {
+    const onScroll = () => { scrollByTab.current[scrollTab.current] = window.scrollY; };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+  useLayoutEffect(() => {
+    if (scrollTab.current === activeTab) return;
+    scrollTab.current = activeTab;
+    window.scrollTo(0, scrollByTab.current[activeTab] || 0);
+  }, [activeTab]);
 
 
   const [status, setStatus] = useState(null);
