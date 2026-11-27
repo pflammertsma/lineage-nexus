@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   Activity, Cpu, HardDrive, MemoryStick,
   Database, AlertTriangle, CheckCircle2,
@@ -55,14 +55,45 @@ const Meter = ({ icon: Icon, label, percent, detail }) => (
   </div>
 );
 
+/** The tab a path shows; the same mapping as the Header's. */
+function tabForPath(pathname, searchParams) {
+  if (pathname.startsWith('/admin/ingestion') || pathname.startsWith('/admin/harvesting')) return 'harvesting';
+  if (pathname.startsWith('/admin/corpus') || pathname.startsWith('/admin/coverage')) return 'coverage';
+  if (pathname.startsWith('/admin/query') || pathname.startsWith('/admin/index')) return 'query';
+  return searchParams.get('tab') || 'overview';
+}
+
+/** Whether the browser tab is showing. */
+function usePageVisible() {
+  const [visible, setVisible] = useState(() => !document.hidden);
+  useEffect(() => {
+    const onChange = () => setVisible(!document.hidden);
+    document.addEventListener('visibilitychange', onChange);
+    return () => document.removeEventListener('visibilitychange', onChange);
+  }, []);
+  return visible;
+}
+
 /**
  * Operational view of the archival API.
  * Header navigation, titles, and actions are rendered inside Header.jsx.
+ *
+ * Every tab stays mounted once opened, so a search on the Index tab keeps its
+ * results (and keeps running) while another tab is shown. The monitoring
+ * refresh pauses while no monitoring tab is showing, and fetches the latest
+ * as soon as one is again.
  */
-const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
-  // Tab selection is determined by route path or searchParams fallback.
+const AdminDashboard = ({ getIdToken }) => {
   const [searchParams] = useSearchParams();
-  const activeTab = tabProp || searchParams.get('tab') || 'overview';
+  const { pathname } = useLocation();
+  const activeTab = tabForPath(pathname, searchParams);
+  const pageVisible = usePageVisible();
+  const monitoring = activeTab !== 'query';
+
+  // Tabs are mounted on first visit, then kept.
+  const [opened, setOpened] = useState(() => new Set([activeTab]));
+  if (!opened.has(activeTab)) setOpened(new Set(opened).add(activeTab));
+  const panel = (tab) => ({ hidden: activeTab !== tab });
 
 
   const [status, setStatus] = useState(null);
@@ -285,11 +316,14 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
     }
   }, [getIdToken, rangeMinutes, growthRangeMinutes, noteFailure]);
 
+  // Paused while no monitoring tab is showing; resuming fetches at once.
+  const polling = monitoring && pageVisible;
   useEffect(() => {
+    if (!polling) return undefined;
     load();
     const interval = setInterval(load, REFRESH_MS);
     return () => clearInterval(interval);
-  }, [load]);
+  }, [load, polling]);
 
   // Listen for Header refresh button clicks
   useEffect(() => {
@@ -309,7 +343,7 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
     <main className="admin-page-container">
       <div className="admin-content-wrap">
 
-        {error && (
+        {monitoring && error && (
           <div className="flex items-start gap-3 bg-card border border-amber-500/40 rounded-lg p-4 mb-6">
             <AlertTriangle size={16} className="text-amber-500 shrink-0 mt-0.5" />
             <p className="text-sm text-secondary">{error}</p>
@@ -319,8 +353,8 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
         {(status || error || reconnecting) && (
           <>
             {/* Tab 1: System Overview */}
-            {activeTab === 'overview' && (
-              <div className="space-y-8">
+            {opened.has('overview') && (
+              <div className="space-y-8" {...panel('overview')}>
                 <div className="flex items-center justify-between gap-3 flex-wrap bg-card border border-border rounded-lg p-3 px-4">
                   <div className="flex items-center gap-2 text-xs">
                     {online ? (
@@ -422,8 +456,8 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
             )}
 
             {/* Tab 2: Ingest & Harvester Queue */}
-            {activeTab === 'harvesting' && (
-              <div className="space-y-8">
+            {opened.has('harvesting') && (
+              <div className="space-y-8" {...panel('harvesting')}>
                 <IndexingProgress
                   indexing={indexing}
                   onOpenTelemetry={handleOpenTelemetry}
@@ -435,8 +469,8 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
             )}
 
             {/* Tab 3: Corpus Coverage */}
-            {activeTab === 'coverage' && (
-              <div className="space-y-8">
+            {opened.has('coverage') && (
+              <div className="space-y-8" {...panel('coverage')}>
                 <CorpusGrowthChart
                   points={growthHistory}
                   rangeMinutes={growthRangeMinutes}
@@ -446,25 +480,26 @@ const AdminDashboard = ({ getIdToken, tab: tabProp }) => {
               </div>
             )}
 
-            {/* Tab 4: Index Explorer */}
-            {activeTab === 'query' && (
-              <div className="space-y-8">
-                <ArchiveQuery getIdToken={getIdToken} />
-              </div>
-            )}
-
             {/* Page Footer: Refresh Timestamp */}
-            <footer className="mt-4 text-center text-xs text-secondary/70">
+            {monitoring && <footer className="mt-4 text-center text-xs text-secondary/70">
               {reconnecting
                 ? 'Reconnecting…'
                 : fetchedAt
                   ? `Updated ${fetchedAt.toLocaleTimeString()} · refreshes every ${REFRESH_MS / 1000}s`
                   : 'Contacting service…'}
-            </footer>
+            </footer>}
           </>
         )}
 
-        {!status && !error && (
+        {/* Tab 4: Index Explorer. Outside the status gate: it needs no
+            monitoring data, and the refresh is paused while it shows. */}
+        {opened.has('query') && (
+          <div className="space-y-8" {...panel('query')}>
+            <ArchiveQuery getIdToken={getIdToken} active={activeTab === 'query'} />
+          </div>
+        )}
+
+        {monitoring && !status && !error && (
           <div className="flex items-center gap-3 text-sm text-secondary py-8">
             <Activity size={16} className="animate-pulse" />
             Loading service status…

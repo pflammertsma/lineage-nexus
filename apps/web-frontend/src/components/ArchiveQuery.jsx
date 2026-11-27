@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, ExternalLink, Loader2, ChevronRight, SlidersHorizontal, MapPin, X, HelpCircle, UserPlus, Plus } from 'lucide-react';
 import { ADMIN_API_BASE_URL, getKindLabel } from '../config';
@@ -210,8 +210,22 @@ const buildFullQueryString = (baseQ, { archive, place, kind, yearMin, yearMax, r
   return parts.join(' ');
 };
 
-const ArchiveQuery = ({ getIdToken }) => {
+const ArchiveQuery = ({ getIdToken, active = true }) => {
   const [searchParams, setSearchParams] = useSearchParams();
+
+  // The search as it was last written to the URL. The tab stays mounted while
+  // another admin tab is shown, but the tab links drop the query string, so
+  // it is put back when this tab is shown again: the URL stays shareable.
+  const urlParams = useRef(searchParams.toString());
+  const writeUrlParams = (params) => {
+    urlParams.current = new URLSearchParams(params).toString();
+    setSearchParams(params, { replace: true });
+  };
+  useEffect(() => {
+    if (active && urlParams.current && !window.location.search) {
+      setSearchParams(urlParams.current, { replace: true });
+    }
+  }, [active, setSearchParams]);
 
   const [query, setQuery] = useState(() => searchParams.get('q') || '');
   const [archive, setArchive] = useState(() => searchParams.get('archive') || 'all');
@@ -300,7 +314,7 @@ const ArchiveQuery = ({ getIdToken }) => {
     setNamesOnly(true);
     const clean = parseInlineTokens(query).cleanQ;
     setQuery(clean);
-    setSearchParams(clean ? { q: clean } : {}, { replace: true });
+    writeUrlParams(clean ? { q: clean } : {});
   };
 
   const updateUrlParams = (fullQ) => {
@@ -308,7 +322,7 @@ const ArchiveQuery = ({ getIdToken }) => {
     if (fullQ) params.set('q', fullQ);
     if (!fuzzy) params.set('fuzzy', 'false');
     if (!namesOnly) params.set('names_only', 'false');
-    setSearchParams(params, { replace: true });
+    writeUrlParams(params);
   };
 
   const run = async (e) => {

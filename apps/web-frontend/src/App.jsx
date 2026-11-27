@@ -582,33 +582,17 @@ function App() {
 
         {/* Visibility guard only — the archival API verifies the token and claim
             itself. Someone who forces this route sees an empty dashboard and 403s. */}
-        <Route path="/admin" element={
+        {/* One route for every tab, so switching tabs never remounts the
+            dashboard: a search on the Index tab survives a look at another. */}
+        <Route path="/admin/*" element={
           !auth.ready ? <AuthPending /> :
           !isLoggedIn ? <Navigate to="/" replace /> :
           !auth.isAdmin ? <Navigate to="/chat" replace /> :
-          <AdminDashboard getIdToken={auth.getIdToken} tab="overview" />
+          <AdminDashboard getIdToken={auth.getIdToken} />
         } />
         <Route path="/admin/overview" element={<Navigate to="/admin" replace />} />
-        <Route path="/admin/ingestion" element={
-          !auth.ready ? <AuthPending /> :
-          !isLoggedIn ? <Navigate to="/" replace /> :
-          !auth.isAdmin ? <Navigate to="/chat" replace /> :
-          <AdminDashboard getIdToken={auth.getIdToken} tab="harvesting" />
-        } />
         <Route path="/admin/harvesting" element={<Navigate to="/admin/ingestion" replace />} />
-        <Route path="/admin/corpus" element={
-          !auth.ready ? <AuthPending /> :
-          !isLoggedIn ? <Navigate to="/" replace /> :
-          !auth.isAdmin ? <Navigate to="/chat" replace /> :
-          <AdminDashboard getIdToken={auth.getIdToken} tab="coverage" />
-        } />
         <Route path="/admin/coverage" element={<Navigate to="/admin/corpus" replace />} />
-        <Route path="/admin/query" element={
-          !auth.ready ? <AuthPending /> :
-          !isLoggedIn ? <Navigate to="/" replace /> :
-          !auth.isAdmin ? <Navigate to="/chat" replace /> :
-          <AdminDashboard getIdToken={auth.getIdToken} tab="query" />
-        } />
         <Route path="/admin/index" element={<Navigate to="/admin/query" replace />} />
         <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="/terms" element={<TermsPage />} />
