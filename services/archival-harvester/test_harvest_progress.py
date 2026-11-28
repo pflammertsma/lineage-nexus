@@ -150,14 +150,14 @@ with open(os.path.join(LOGS, "ingest.log"), encoding="utf-8") as f:
 
 # --- a nearly full disk pauses harvesting ----------------------------------
 reset({"current": None, "pending": ["dar", "den"]})
-h = Recorder(free=15.0)
+h = Recorder(free=9.0)
 check("below the minimum, nothing new starts", h.run_once(), False)
 check("nothing was ingested", h.ingested, [])
 check("the queue is untouched", harvest_queue.read()["pending"], ["dar", "den"])
 check("and the reason is reported", (h.held or {}).get("reason"), "low_disk")
 harvest_queue.write_heartbeat(time.time(), None, h.held)
 check("the heartbeat carries it to the gateway",
-      harvest.queue_snapshot()["worker"]["held"]["free_gb"], 15.0)
+      harvest.queue_snapshot()["worker"]["held"]["free_gb"], 9.0)
 h._free_gb = lambda: 60.0
 check("with room again it runs", h.run_once(), True)
 check("and the hold clears", h.held, None)

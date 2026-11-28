@@ -50,7 +50,7 @@ ENGINE_POLL_SECONDS = 3
 # below MIN_FREE_GB it starts nothing new; below STOP_FREE_GB it ends the
 # ingest in progress, which stays queued and resumes once there is room.
 # That is the cue for the index rebuild in docs/runbooks/index-rebuild.md.
-MIN_FREE_GB = float(os.environ.get("HARVEST_MIN_FREE_GB", "20"))
+MIN_FREE_GB = float(os.environ.get("HARVEST_MIN_FREE_GB", "10"))
 STOP_FREE_GB = float(os.environ.get("HARVEST_STOP_FREE_GB", "8"))
 DISK_POLL_SECONDS = 30
 # How quickly a cancel from the admin panel is noticed.

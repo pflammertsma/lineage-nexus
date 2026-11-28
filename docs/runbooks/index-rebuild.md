@@ -39,7 +39,7 @@ bigger disk would cost about $8.50 a month and could never shrink back.
 The harvester pauses itself when the disk runs low, and the admin panel shows *"Harvesting is
 paused: the disk is nearly full"*:
 
-- below 20 GB free, it starts no new archive;
+- below 10 GB free, it starts no new archive;
 - below 8 GB free, it stops the one in progress, which stays queued.
 
 That warning is the cue to start; an empty harvest queue is as good a moment. Queued archives
