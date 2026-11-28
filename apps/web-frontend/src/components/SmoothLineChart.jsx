@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 
 const MAX_POINTS = 360;
 
@@ -99,6 +100,9 @@ const DEFAULT_RANGES = [
  * Shared SVG Time-Series Chart Component.
  * Supports standard multi-line and stacked area chart modes with smooth monotone curves.
  */
+// A hover lists at most this many series, largest first; a click shows them all.
+const HOVER_SERIES = 8;
+
 const SmoothLineChart = ({
   icon: Icon,
   title,
@@ -117,6 +121,30 @@ const SmoothLineChart = ({
   header,
 }) => {
   const [hoverIndex, setHoverIndex] = useState(null);
+  // A click keeps the overlay open at that point, with every series in a
+  // scrollable list; only for charts with more series than a hover shows.
+  // Pinned by timestamp, not index, so a refresh that adds samples keeps it
+  // on the same moment (and open).
+  const [pinnedT, setPinnedT] = useState(null);
+  // The series whose list row is under the pointer: its band is highlighted.
+  const [highlight, setHighlight] = useState(null);
+  const containerRef = useRef(null);
+  const manySeries = series.length > HOVER_SERIES;
+  const unpin = () => { setPinnedT(null); setHighlight(null); };
+
+  useEffect(() => {
+    if (pinnedT === null) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') unpin(); };
+    const onDown = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) unpin();
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [pinnedT]);
 
   const fitToData = Boolean(ranges.find((r) => r.minutes === rangeMinutes)?.fit);
 
@@ -294,10 +322,12 @@ const SmoothLineChart = ({
   }
 
   const { processedSeries, x, t0, t1 } = chart;
-  const hovered = hoverIndex === null ? null : points[hoverIndex];
+  const pinned = pinnedT === null ? null : points.find((p) => p.t === pinnedT) ?? null;
+  const lit = pinned ? highlight : null;
+  const dim = (field) => (lit && lit !== field ? 0.15 : 1);
+  const hovered = pinned ?? (hoverIndex === null ? null : points[hoverIndex]);
 
-  const pick = (clientX, element) => {
-    if (!chart || !points.length) return;
+  const indexAt = (clientX, element) => {
     const box = element.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - box.left) / box.width));
     const targetT = t0 + ratio * (t1 - t0);
@@ -311,8 +341,27 @@ const SmoothLineChart = ({
         bestIdx = i;
       }
     }
-    setHoverIndex(bestIdx);
+    return bestIdx;
   };
+  const pick = (clientX, element) => {
+    if (!points.length) return;
+    setHoverIndex(indexAt(clientX, element));
+  };
+  const pin = (e) => {
+    if (!manySeries || !points.length) return;
+    setPinnedT(points[indexAt(e.clientX, e.currentTarget)].t);
+    setHighlight(null);
+  };
+
+  // With many series: largest first, and a hover shows only the top ones.
+  const rows = (() => {
+    if (!hovered) return [];
+    const all = processedSeries.map((s) => ({ s, val: hovered[s.field] }));
+    if (!manySeries) return all;
+    return all.sort((a, b) => (Number(b.val) || 0) - (Number(a.val) || 0));
+  })();
+  const shown = pinned || !manySeries ? rows : rows.slice(0, HOVER_SERIES);
+  const hiddenCount = rows.length - shown.length;
 
   const stamp = (t) =>
     new Date(t * 1000).toLocaleString([], {
@@ -323,12 +372,13 @@ const SmoothLineChart = ({
     <div className="bg-card border border-border rounded-lg p-5">
       {toolbar}
 
-      <div className="relative">
+      <div className="relative" ref={containerRef}>
         <svg
           viewBox={`0 0 ${W} ${height}`}
           preserveAspectRatio="none"
-          className="w-full block touch-none"
+          className={`w-full block touch-none ${manySeries ? 'cursor-pointer' : ''}`}
           style={{ height }}
+          onClick={pin}
           onMouseLeave={() => setHoverIndex(null)}
           onMouseMove={(e) => pick(e.clientX, e.currentTarget)}
           onTouchStart={(e) => pick(e.touches[0].clientX, e.currentTarget)}
@@ -362,7 +412,13 @@ const SmoothLineChart = ({
 
           {/* Draw stacked areas from top to bottom or bottom to top */}
           {processedSeries.map((s) => (
-            <path key={`a-${s.field}`} d={s.area} fill={`url(#g-${s.field})`} />
+            <path
+              key={`a-${s.field}`}
+              d={s.area}
+              fill={`url(#g-${s.field})`}
+              opacity={dim(s.field)}
+              style={{ transition: 'opacity 120ms' }}
+            />
           ))}
 
           {!stacked &&
@@ -372,6 +428,7 @@ const SmoothLineChart = ({
                 d={s.line}
                 fill="none"
                 stroke={s.colour}
+                opacity={dim(s.field)}
                 strokeWidth="2"
                 vectorEffect="non-scaling-stroke"
                 strokeLinejoin="round"
@@ -396,7 +453,7 @@ const SmoothLineChart = ({
 
         {hovered && (
           <div
-            className="absolute top-0 pointer-events-none z-[100]"
+            className={`absolute top-0 z-[100] ${pinned ? '' : 'pointer-events-none'}`}
             style={{
               left: `${(x(hovered.t) / W) * 100}%`,
               // width: max-content, not the default auto. A `left`-only
@@ -416,28 +473,40 @@ const SmoothLineChart = ({
             }}
           >
             <div className="bg-card/95 border border-border-strong rounded-xl px-3.5 py-2.5 shadow-2xl backdrop-blur-md">
-              <p className="text-[10px] tabular-nums text-secondary font-mono mb-2 whitespace-nowrap">
-                {stamp(hovered.t)}
-              </p>
+              <div className="flex items-center justify-between gap-3 mb-2">
+                <p className="text-[10px] tabular-nums text-secondary font-mono whitespace-nowrap">
+                  {stamp(hovered.t)}
+                </p>
+                {pinned && (
+                  <button
+                    type="button"
+                    onClick={unpin}
+                    aria-label="Close"
+                    className="-mr-1.5 p-1 rounded text-secondary hover:text-primary hover:bg-muted cursor-pointer"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
               <ul
-                className={
-                  processedSeries.length > 30
-                    ? 'grid grid-cols-3 gap-x-4 gap-y-1 text-[11px] min-w-[34rem]'
-                    : processedSeries.length > 10
-                      ? 'grid grid-cols-2 gap-x-4 gap-y-1 text-[11px] min-w-[22rem]'
-                      : 'space-y-1 text-[11px] min-w-[11rem]'
-                }
+                className={`space-y-1 text-[11px] ${manySeries ? 'min-w-[17rem]' : 'min-w-[11rem]'} ${
+                  pinned ? 'max-h-72 overflow-y-auto overscroll-contain pr-2' : ''
+                }`}
               >
-                {processedSeries.map((s) => {
-                  const val = hovered[s.field];
+                {shown.map(({ s, val }) => {
                   const formatted = s.formatter
                     ? s.formatter(val, hovered)
                     : Number.isFinite(val)
                       ? `${val.toFixed(1)}%`
                       : '—';
                   return (
-                    <li key={s.field} className="flex items-center justify-between gap-3">
-                      <span className="flex items-center gap-1.5 truncate max-w-[10rem]">
+                    <li
+                      key={s.field}
+                      className={`flex items-center justify-between gap-3 ${pinned ? 'rounded px-1 -mx-1 hover:bg-muted' : ''}`}
+                      onMouseEnter={pinned ? () => setHighlight(s.field) : undefined}
+                      onMouseLeave={pinned ? () => setHighlight(null) : undefined}
+                    >
+                      <span className="flex items-center gap-1.5 truncate max-w-[13rem]">
                         <span
                           className="w-2.5 h-2.5 rounded-xs shrink-0 shadow-xs"
                           style={{ background: s.colour }}
@@ -451,6 +520,11 @@ const SmoothLineChart = ({
                   );
                 })}
               </ul>
+              {hiddenCount > 0 && (
+                <p className="text-[10px] text-secondary mt-2 whitespace-nowrap">
+                  +{hiddenCount} more · click to see all
+                </p>
+              )}
             </div>
           </div>
         )}
