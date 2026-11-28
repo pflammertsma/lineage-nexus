@@ -15,8 +15,9 @@ const KIND_SHORT = {
  */
 // Growth ranges, deliberately different from the system chart's.
 //
-// An hour of corpus growth is a flat line: the count moves by a few thousand
-// against a total in the millions, so the shortest useful window is six hours.
+// Hours of corpus growth are a flat line: the count moves by a few thousand
+// against a total in the tens of millions, so the shortest useful window is
+// 30 days (6h and 24h were dropped for that reason).
 // The system chart keeps its 1h option, because that is the resolution that
 // exposed a 98 MB/s I/O stall — the two charts answer different questions and
 // should not share a selector.
@@ -24,8 +25,6 @@ const KIND_SHORT = {
 // ALL is ten years, which the API reads as "use the daily tier". `fit` makes
 // the chart start at the first sample instead of drawing a ten-year axis.
 const GROWTH_RANGES = [
-  { minutes: 360, label: '6h' },
-  { minutes: 1440, label: '24h' },
   { minutes: 43200, label: '30d' },
   { minutes: 5256000, label: 'All', fit: true },
 ];
@@ -37,7 +36,7 @@ const GROWTH_RANGES = [
 const CorpusGrowthChart = ({
   points = [],
   height = 200,
-  rangeMinutes = 360,
+  rangeMinutes = 43200,
   onRangeChange,
   ranges = GROWTH_RANGES,
   filterStorageKey = ADMIN_CHART_ARCHIVE_FILTER_STORAGE,

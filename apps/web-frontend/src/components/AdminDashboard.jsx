@@ -141,10 +141,11 @@ const AdminDashboard = ({ getIdToken }) => {
   const [growthHistory, setGrowthHistory] = useState([]);
   const [growthRangeMinutes, setGrowthRangeMinutesState] = useState(() => {
     try {
-      const stored = localStorage.getItem(ADMIN_GROWTH_RANGE_STORAGE);
-      return stored ? Number(stored) : 1440;
+      // A remembered window that is no longer offered (6h, 24h) falls back.
+      const stored = Number(localStorage.getItem(ADMIN_GROWTH_RANGE_STORAGE));
+      return [43200, 5256000].includes(stored) ? stored : 43200; // 30d, All
     } catch {
-      return 1440;
+      return 43200;
     }
   });
 
