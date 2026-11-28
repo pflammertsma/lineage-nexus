@@ -970,9 +970,11 @@ settings, used bytes per record, 2.81 kB in all):
   - **The file grew 148.9 GB to 160.4 GB and free disk fell 51 GB to 38 GB.**
     Slack is now 27%; only compaction on a second disk returns it.
   - Record count unchanged, the index matches schema.py, searches answer.
-  - [ ] Batch time afterwards is unmeasured: the queue was empty when it
-    finished. The five batches before it ran 7,565-8,717 s, of which
-    6,271-7,377 s were "post processing words". Read the first batch after.
+  - [x] Batch time afterwards, measured 2026-11-28 on the 65 batches since
+    the swap (4.36M records in 9.0 h): **134 records/s against 30**, the last
+    four batches before it (922k records in 8.6 h). "Post processing words"
+    fell from 6,271-7,377 s a batch to about 1 s; a batch now takes 4-16
+    minutes, most of it "merging word caches".
 - The rest of the trim (facet search off, 11 unused filter fields dropped)
   applied in place 2026-11-26, the same way (00:46 to 09:23 UTC, task 1858):
   - **516 minutes**, as long as prefix search: the engine passed every record
