@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 
 const OTHER_GROUP_THRESHOLD_RATIO = 0.02; // Group segments representing < 5% of total
 const MIN_OTHER_ARC_DEGREES = 4.0; // Minimum forced arc size in degrees for "Other"
@@ -18,6 +19,24 @@ const DonutChart = ({
   emptyMessage = 'No chart data available',
 }) => {
   const [hoverIndex, setHoverIndex] = useState(null);
+  // "Other" can group dozens of archives, more than the centre can name. A
+  // click on it pins a scrollable list of them over the chart.
+  const [listOpen, setListOpen] = useState(false);
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    if (!listOpen) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setListOpen(false); };
+    const onDown = (e) => {
+      if (containerRef.current && !containerRef.current.contains(e.target)) setListOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [listOpen]);
 
   const totalValue = useMemo(() => {
     if (explicitTotal > 0) return explicitTotal;
@@ -149,10 +168,17 @@ const DonutChart = ({
     return `M ${x1_out.toFixed(2)},${y1_out.toFixed(2)} A ${R_OUT} ${R_OUT} 0 ${largeArc} 1 ${x2_out.toFixed(2)},${y2_out.toFixed(2)} L ${x1_in.toFixed(2)},${y1_in.toFixed(2)} A ${R_IN} ${R_IN} 0 ${largeArc} 0 ${x2_in.toFixed(2)},${y2_in.toFixed(2)} Z`;
   };
 
-  const activeSlice = hoverIndex !== null ? slices[hoverIndex] : null;
+  const otherSlice = slices.find((s) => s.subItems?.length > 1) ?? null;
+  const open = listOpen && otherSlice !== null;
+  const litIndex = open ? otherSlice.index : hoverIndex;
+  const activeSlice = litIndex !== null ? slices[litIndex] : null;
+  const pctOf = (v) => {
+    const pct = (v / totalValue) * 100;
+    return pct < 0.1 && v > 0 ? '< 0.1' : pct.toFixed(1);
+  };
 
   return (
-    <div className={`flex flex-col items-center justify-center p-3 bg-muted/20 border border-border/50 rounded-lg ${className}`}>
+    <div ref={containerRef} className={`relative flex flex-col items-center justify-center p-3 bg-muted/20 border border-border/50 rounded-lg ${className}`}>
       <div className="relative w-48 h-48 sm:w-56 sm:h-56">
         <svg
           viewBox="0 0 200 200"
@@ -160,7 +186,8 @@ const DonutChart = ({
           onMouseLeave={() => setHoverIndex(null)}
         >
           {slices.map((s) => {
-            const isHovered = hoverIndex === s.index;
+            const isHovered = litIndex === s.index;
+            const listable = s === otherSlice;
             return (
               <path
                 key={s.key || s.label || s.index}
@@ -170,12 +197,13 @@ const DonutChart = ({
                 strokeWidth="2"
                 className="transition-all duration-200 cursor-pointer"
                 style={{
-                  opacity: hoverIndex === null || isHovered ? 1 : 0.45,
+                  opacity: litIndex === null || isHovered ? 1 : 0.45,
                   transform: isHovered ? 'scale(1.03)' : 'scale(1)',
                   transformOrigin: '100px 100px',
                 }}
                 onMouseEnter={() => setHoverIndex(s.index)}
                 onTouchStart={() => setHoverIndex(s.index)}
+                onClick={listable ? () => setListOpen(true) : undefined}
               />
             );
           })}
@@ -194,12 +222,9 @@ const DonutChart = ({
               <span className="text-[10px] font-medium text-secondary">
                 {activeSlice.percentage}%
               </span>
-              {activeSlice.subItems && (
-                <span
-                  className="text-[9px] text-secondary/80 max-w-[130px] truncate mt-0.5"
-                  title={activeSlice.description}
-                >
-                  {activeSlice.subItems.map((sub) => sub.label).join(', ')}
+              {activeSlice.subItems && activeSlice.subItems.length > 1 && !open && (
+                <span className="text-[9px] text-secondary/80 mt-0.5">
+                  {activeSlice.subItems.length} grouped · click to list
                 </span>
               )}
             </>
@@ -220,6 +245,40 @@ const DonutChart = ({
           )}
         </div>
       </div>
+
+      {open && (
+        <div className="absolute inset-x-2 top-2 z-30 bg-card/95 border border-border-strong rounded-xl px-3.5 py-2.5 shadow-2xl backdrop-blur-md">
+          <div className="flex items-center justify-between gap-3 mb-2">
+            <p className="text-[10px] font-bold uppercase tracking-wider text-secondary">
+              Other · {otherSlice.subItems.length}
+            </p>
+            <button
+              type="button"
+              onClick={() => setListOpen(false)}
+              aria-label="Close"
+              className="-mr-1.5 p-1 rounded text-secondary hover:text-primary hover:bg-muted cursor-pointer"
+            >
+              <X size={12} />
+            </button>
+          </div>
+          <ul className="space-y-1 text-[11px] max-h-60 overflow-y-auto overscroll-contain pr-2">
+            {[...otherSlice.subItems]
+              .sort((a, b) => (b.value || 0) - (a.value || 0))
+              .map((sub) => (
+                <li key={sub.key || sub.label} className="flex items-center justify-between gap-3">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <span className="w-2.5 h-2.5 rounded-xs shrink-0" style={{ background: sub.color }} />
+                    <span className="text-secondary truncate">{sub.label}</span>
+                  </span>
+                  <span className="tabular-nums font-mono shrink-0 text-primary">
+                    {(sub.value || 0).toLocaleString()}
+                    <span className="text-secondary/70 ml-1.5">{pctOf(sub.value || 0)}%</span>
+                  </span>
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
 
       {showLegend && (
         <div className="mt-3 flex flex-wrap justify-center gap-x-4 gap-y-1.5 text-[11px]">
