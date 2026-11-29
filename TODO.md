@@ -993,6 +993,20 @@ settings, used bytes per record, 2.81 kB in all):
   - Compaction took 4 h 41 min, not the 45 minutes first estimated: the last
     15% wrote 1-5 MB/s with the disk reading at its limit.
   - Search was offline for 20 minutes (the swap). Disk cost: $0.34.
+- **The corpus is nearly twice the 51.6M assumed above**, sized 2026-11-29
+  from the export files (HEAD on each; records per byte from the manifest):
+  - Indexed: 44 of 83 archives, 48.43M records. Used 143.2 GB (2.96 kB per
+    record, 58% of it the stored records at 1.7 kB each), file 163.1 GB,
+    38 GB free. Since the swap the file grew 5.0 kB per record added.
+  - Not indexed: 39 archives, 3.83 GB of exports against 5.25 GB for the
+    indexed ones: **35-47M more records** (saa 12.7M, srt 8.3M, zar 4.3M,
+    wba 3.2M, rat 3.0M lead). Total 85-95M.
+  - So the whole corpus is **250-280 GB compacted**, 340-400 GB as the file
+    grows by itself, on a 193 GB disk. What is free now holds about 7M more.
+  - [ ] Decide: a larger permanent disk (about $0.0425 per GB a month above
+    the free 200 GB), or stop at a chosen set of archives. Slimmer stored
+    records (fetch the full record from Open Archieven on demand) would save
+    perhaps 40%, needs every record indexed again, and is not enough alone.
 - [ ] A fork is only worth it for document compression; decide later.
 
 ### A2h. Telemetry made measurable

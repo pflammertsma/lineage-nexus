@@ -268,8 +268,12 @@ Run `prepare.sh`, then `copy.sh`. Both pick up where they left off. The harveste
   needs `--upgrade-db` to open an older index, which `deploy_meili.sh` does not pass.
 - **Disk:** production runs the trimmed index: about 2.9 kB per record compacted (109 GB for
   37.6 million). It grows slack back as records are added.
-- **Free space:** with 37.6 million records, roughly 85 GB should be free, which is room for the
-  rest of the corpus.
+- **Free space:** with 37.6 million records, 86 GB was free. **That is not room for the rest of
+  the corpus:** the 51.6 million on this page was far too low. On 2026-11-29, with 44 of 83
+  archives indexed (48.4 million records, 143 GB used in a 163 GB file, 38 GB free), the other 39
+  archives' export files are 3.8 GB against 5.2 GB for those indexed: another 35–47 million
+  records, so a compacted index of roughly 250–280 GB. No compaction makes that fit a 193 GB
+  disk (`TODO.md` A2j).
 - **The disk guard keeps watching.** If the main disk fills up again, the remaining options are:
   - a larger permanent disk;
   - dropping more fields, or storing less in each record (`persons` is a third of it);
