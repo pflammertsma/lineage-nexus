@@ -52,6 +52,9 @@ pnpm install
 pnpm dev
 ```
 
+The pnpm version is pinned by `packageManager` in the root `package.json`. pnpm 10 or newer
+downloads and switches to it automatically, so a globally installed pnpm need not match.
+
 Runs on Vite's default port (`5173`), and talks to `http://localhost:8081` unless
 `VITE_API_BASE_URL` says otherwise.
 
@@ -151,9 +154,9 @@ pnpm deploy:web      # frontend -> Firebase Hosting
 pnpm deploy:all      # all three: rules, then api, then web
 ```
 
-> Note the `:all` suffix. `pnpm deploy` is a **built-in pnpm command** for deploying a
-> workspace package to a directory, so a script named plainly `deploy` is shadowed and
-> silently never runs. Every script here is namespaced to avoid that.
+> Note the `:all` suffix. `pnpm deploy` is also a **built-in pnpm command** for deploying a
+> workspace package to a directory. Before pnpm 11 it silently shadowed a script named plainly
+> `deploy`; since then the script wins. Every script here is namespaced to avoid the ambiguity.
 
 Every command **refuses to run unless the active `gcloud` project matches
 `LINEAGE_GCP_PROJECT`**. `gcloud` otherwise deploys to whatever project happens to be
