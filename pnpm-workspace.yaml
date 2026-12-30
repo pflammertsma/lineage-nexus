@@ -1,2 +1,9 @@
 packages:
   - 'apps/*'
+
+# pnpm 11+ fails the install on any dependency build script not listed here.
+# Neither is needed: protobufjs only prints a version-scheme warning, and
+# @firebase/util only bakes in FIREBASE_WEBAPP_CONFIG, which this app doesn't use.
+allowBuilds:
+  '@firebase/util': false
+  protobufjs: false
